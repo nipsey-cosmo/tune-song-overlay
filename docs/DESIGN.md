@@ -1,0 +1,352 @@
+# Tune: design doc
+
+**Draft v0.8 · Windows only · Status: design, pre-M0**
+
+| | |
+|---|---|
+| Owner | Adam Tweedie |
+| Stack | Tauri v2 · Rust · React + TypeScript |
+| Repo | `tune-song-overlay` |
+| Licence | GPL-3.0 (required because Shazam signature code is adapted from SongRec) |
+| Visual reference | [`docs/mockup.html`](./mockup.html). Open it in a browser. It's the source of truth for how the overlay and app window look. |
+
+A small Windows desktop app that listens to the sound coming out of the apps you choose, and quietly pops up the song name in the bottom-right corner whenever it recognises one, whether that's in a film, a series or a YouTube video.
+
+---
+
+## 1. Overview
+
+Streaming apps rarely tell you what song is playing in a scene. Shazam can, but you have to reach for your phone or click a button at the right moment. Tune does this automatically, on the same screen, without getting in the way of what you're watching.
+
+### Goals
+
+- Identify songs playing in selected apps automatically, with no clicks needed.
+- Show a small, discreet card in the bottom-right corner when a song is found, including over fullscreen video.
+- Always show a small listening indicator in the corner while capture is running.
+- Let the user heart a song straight from the card to save it to Favourites.
+- Keep a permanent history of every song found: one entry per song, with how many times it's been found.
+- Search and sort History and Favourites.
+- Be private by design: speaker output only, local music detection, no raw audio leaves the machine.
+- **Zero cost, no accounts, no API keys.** It works out of the box.
+
+### Non-goals (for now)
+
+- macOS support. The audio-capture layer is abstracted so a Mac backend can be added later. **Do not write macOS code.**
+- Identifying songs from the microphone or the room.
+- Recognising individual browser tabs. Capture works per app, not per tab.
+
+---
+
+## 2. Privacy principles (hard constraints)
+
+These are not negotiable. Every component must meet them.
+
+| Rule | Meaning |
+|---|---|
+| **Speaker only** | Audio comes only from WASAPI *process loopback* of the selected apps' output. The app never opens an input device and never asks for microphone permission, so the Windows mic-in-use indicator never lights up. |
+| **Your apps only** | Capture is scoped per app. Calls and apps the user hasn't selected (Teams, Discord, Zoom, etc.) are never captured. |
+| **Local detection** | Whether audio is music or speech is decided on-device by a bundled YAMNet model. Anything that isn't music is discarded straight away. |
+| **Fingerprints out** | Only a compact audio fingerprint is sent to the recognition service, never raw audio. |
+| **Memory only** | Audio exists only in a ~12 s in-memory ring buffer that is continuously overwritten. It is never written to disk in release builds. (A debug-only WAV dump for development is allowed, behind `#[cfg(debug_assertions)]`.) |
+| **Always visible** | A small indicator is on screen whenever capture is running. If it isn't there, nothing is being listened to. |
+
+---
+
+## 3. User experience
+
+See `docs/mockup.html` for the exact look and behaviour.
+
+### 3.1 Corner indicator and song card
+
+A single overlay window in the bottom-right corner of whichever monitor has the active window. It's always on top and **never takes focus**, so it can't knock a video out of fullscreen. The indicator is ~18 px across at ~60–75% opacity, is click-through, and expands into the song card when there's a match.
+
+| State | Look |
+|---|---|
+| **Listening** | Capture running, no music detected. Thin hollow ring. |
+| **Hearing music** | Classifier says music. Filled accent dot with a slow pulse. |
+| **Identifying** | Fingerprint sent, waiting for a result. Small spinner (ring with accent top). |
+| **Matched** | Small, semi-transparent card with **only the song title and artist**, plus a heart button. No album art, no album name, no "Now playing" label. Fades in for ~6 s (the timer pauses while hovered), then shrinks back to the indicator. A 1 px countdown line along the bottom edge. |
+| **Paused** | Capture stops completely and the indicator is hidden. |
+
+Accent colour: `#FF6A5F`. Overlay font: Segoe UI Variable. All motion respects `prefers-reduced-motion`.
+
+### 3.2 Hearting a song from the card
+
+- Clicking the card (or its heart) toggles the song in **Favourites**. The heart fills in with a tiny scale "pop", and **nothing else happens**: no toast and no "Saved" text.
+- If the song is already a favourite, the card appears with the heart already filled in.
+- Hovering the card pauses its fade-out timer.
+- Clicking must **not** take focus from the video (`WS_EX_NOACTIVATE`), so the player stays fullscreen.
+- Only the card is clickable, and only while visible. The indicator and the rest of the overlay stay click-through.
+- Hotkey `Ctrl+Alt+H` hearts or un-hearts the most recent match. Songs can also be hearted later from History.
+
+### 3.3 When a song is found again
+
+- **Same track still playing, or back within 10 minutes:** nothing happens. No card and no count change.
+- **Found again later:** the card shows as normal (heart pre-filled if it's a favourite). The existing row is updated: `last_found_at = now` (it moves to the top), `last_source_app` updates, and `times_found += 1`.
+- The **Found ×N** count appears only in the app window, never on the overlay card.
+- Nothing is ever deleted automatically. The user can remove a song manually (right-click → Remove).
+
+### 3.4 App window
+
+Tabs: **History**, **Favourites**, **Apps**.
+
+- **History:** every song ever found, one row per song. **Favourites:** songs with a heart. Both lists use the same row design.
+- **Row:** cover art · title · artist · album · source-app pill · Spotify / YouTube search links · last found (day + time) · **Found ×N** · heart toggle.
+- **Search box** (above the lists; hidden on the Apps tab): matches title, artist, album or source app as you type, and highlights the matching text. Tab counts show matches out of the total, e.g. `3/48`.
+- **Sort menu:** Last found (default) · First found · Most found · Title A–Z · Artist A–Z. When sorting by First found, rows show the first found date instead. Search and sort apply to both tabs. The sort choice is remembered between launches.
+- Empty states: "No songs found yet." / "No favourites yet. Click ♡ on a song card to save it here." / "No songs match "…"."
+- Export to CSV. (Spotify playlist export is a later feature.)
+
+### 3.5 Apps tab: choosing what to listen to
+
+Two modes:
+
+- **Only these apps** (default): checkboxes. Pre-filled with apps currently playing audio (from Windows audio sessions) plus previously chosen apps. Suggested defaults: the browser, VLC, and the Netflix / Prime Video / Disney+ apps.
+- **All apps except**: capture everything apart from an exclusion list. Teams, Discord, Zoom, Slack and Skype are excluded by default and flagged as call apps.
+
+Apps are matched by executable name (e.g. `chrome.exe`). Show a "Playing now" marker for apps with an active audio session.
+
+### 3.6 Tray and settings
+
+- **Tray menu:** Pause / Resume · Identify now · History · Favourites · Settings · Quit. The tray icon mirrors the listening state.
+- **Settings:** card duration, corner position, sensitivity, hotkeys (`Ctrl+Alt+M` pause, `Ctrl+Alt+I` identify now, `Ctrl+Alt+H` heart last match), start with Windows.
+
+---
+
+## 4. Architecture
+
+All audio work happens in the Rust backend. The React frontend only displays results. It receives events from Rust (`state-changed`, `track-identified`, `songs-changed`) and sends commands back (`pause`, `resume`, `set_apps`, `list_apps`, `identify_now`, `toggle_favourite`, `list_songs`, `remove_song`…).
+
+```mermaid
+flowchart LR
+  subgraph Win[Windows]
+    A1[chrome.exe] --> L1[Per-app loopback]
+    A2[vlc.exe] --> L2[Per-app loopback]
+  end
+  L1 --> MX[Mixer]
+  L2 --> MX
+  MX --> RS[Resample to 16kHz mono]
+  RS --> RB[(Ring buffer ~12s)]
+  RB --> CL[YAMNet classifier - local]
+  CL -->|music score| EN{Engine}
+  EN -->|time to query| FP[Fingerprint - local]
+  FP -->|fingerprint only| API[(Recognition service)]
+  API --> EN
+  EN -->|events| OV[Overlay window]
+  EN --> DB[(SQLite)]
+  EN --> TR[Tray]
+```
+
+Threads: one capture thread per selected app, one DSP/classifier worker, and one Tokio task for the engine and network calls. Capture threads push into a lock-free ring buffer. Nothing downstream may block them.
+
+---
+
+## 5. Components
+
+### 5.1 Audio capture: `audio/`
+
+- Use **process loopback**: `ActivateAudioInterfaceAsync` with `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK` and `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`. This captures an app and its child processes, which matters for browsers.
+- "Only these apps" mode: one stream per selected app, mixed together. "All apps except" mode: `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` for the excluded apps.
+- The app picker enumerates audio sessions via `IAudioSessionManager2`.
+- Watch for selected apps starting and stopping, and (re)open streams accordingly.
+- Per-app capture should survive output-device changes (headphones plugged in, Bluetooth connecting). **Verify this in M1.**
+- Expose a platform-neutral `AudioSource` trait (start, stop, list apps, sample stream).
+- Build with the `windows` crate for the activation API, or the `wasapi` crate if its application-loopback support covers our needs. Decide in M1 and record the decision in this doc.
+- Check the Windows build at startup. Process loopback needs a recent Windows 10 or Windows 11 build. Show a clear message if it's unsupported.
+
+### 5.2 Resampling: `dsp/`
+
+Mix down to mono and resample the device rate (usually 48 kHz) to **16 kHz mono** with `rubato`. YAMNet and the Shazam signature both expect 16 kHz mono, so one ring buffer (`ringbuf`) serves both.
+
+### 5.3 Music classifier: `classify/`
+
+- YAMNet (521 AudioSet classes, Apache-2.0) as ONNX, bundled in `src-tauri/models/yamnet.onnx` (~4 MB) and run with the `ort` crate. Fully offline.
+- **Getting the model (M4):** use an existing ONNX export if a trustworthy one exists. Otherwise convert the official TensorFlow model with `tf2onnx` using a small one-off Python script kept in `scripts/`. Commit the model together with its licence notice.
+- Runs on 0.96 s frames every ~0.5 s. It reads the *Music* class score, with *Speech* as a negative signal.
+- Smoothed over 3 s. Music counts as present when the smoothed score is ≥ 0.5 (adjustable via the sensitivity setting).
+- Budget: well under 1% CPU.
+
+### 5.4 Fingerprint + recogniser: `recognise/`
+
+- A small `Recogniser` trait: it takes a fingerprint (never raw audio) and returns `Option<Track>` (title, artist, album, cover-art URL, links, track ID). There's only one implementation (Shazam). The trait just keeps Shazam-specific code isolated so it can be swapped later if needed.
+- **Shazam (no API key):** signature generation and request format adapted from [SongRec](https://github.com/marin-m/SongRec) (Rust, GPL-3.0). It's free and accurate, but it's an unofficial API and may occasionally break. Keep all Shazam-specific code inside `recognise/shazam/`, with a header comment crediting SongRec.
+- Spotify / YouTube links are plain search URLs. No API is needed.
+
+### 5.5 Overlay: `overlay.rs` + `src/overlay/`
+
+- A Tauri window: no decorations, transparent, always on top, hidden from the taskbar, `focusable: false`, no shadow.
+- Win32 extended style `WS_EX_NOACTIVATE` (plus `WS_EX_TOOLWINDOW`), so it can never take focus, even when clicked.
+- Click-through by default (`set_ignore_cursor_events(true)`). While the card is visible, Rust polls the cursor position (~30 ms). When the cursor is over the card rectangle, click-through is switched off; when it leaves or the card fades, it's switched back on.
+- Positioned in the bottom-right of the **work area** of the monitor containing the foreground window (`MonitorFromWindow(GetForegroundWindow())`). Repositioned when the foreground window changes.
+- The React component animates indicator → card → indicator, pauses its timer on hover, and calls `toggle_favourite` on click.
+
+### 5.6 Storage: `history.rs`
+
+SQLite via `rusqlite` in `%APPDATA%\Tune\tune.db`. Song details only, never audio. One table:
+
+```sql
+CREATE TABLE songs (
+  track_key        TEXT PRIMARY KEY,   -- Shazam track ID, or normalised "artist|title"
+  title            TEXT NOT NULL,
+  artist           TEXT NOT NULL,
+  album            TEXT,
+  art_url          TEXT,
+  art_path         TEXT,               -- cached cover art on disk
+  links_json       TEXT,
+  first_found_at   INTEGER NOT NULL,   -- unix ms
+  last_found_at    INTEGER NOT NULL,   -- unix ms
+  last_source_app  TEXT,               -- e.g. "chrome.exe"
+  times_found      INTEGER NOT NULL DEFAULT 1,
+  favourited_at    INTEGER             -- NULL = not a favourite
+);
+CREATE INDEX idx_songs_last  ON songs(last_found_at);
+CREATE INDEX idx_songs_first ON songs(first_found_at);
+CREATE INDEX idx_songs_times ON songs(times_found);
+```
+
+- **Found:** a single upsert: `INSERT … ON CONFLICT(track_key) DO UPDATE SET last_found_at = excluded.last_found_at, last_source_app = excluded.last_source_app, times_found = times_found + 1`. The engine's 10-minute duplicate check runs before this.
+- **List:** one command, `list_songs(tab, query, sort)`. Favourites adds `WHERE favourited_at IS NOT NULL`.
+- **Search:** `title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR last_source_app LIKE ?1` (case-insensitive), called ~150 ms after typing stops. Move to FTS5 only if needed.
+- **Sort:** `last_found_at DESC` / `first_found_at DESC` / `times_found DESC, last_found_at DESC` / `title COLLATE NOCASE` / `artist COLLATE NOCASE, title COLLATE NOCASE`.
+- **Heart** sets `favourited_at`; un-heart clears it.
+- **Cover art** is cached on first find to `%APPDATA%\Tune\art\`.
+- Use simple numbered migrations (`PRAGMA user_version`).
+- Settings: `tauri-plugin-store` (JSON).
+
+---
+
+## 6. Detection engine: `engine.rs`
+
+A state machine that decides *when* to fingerprint.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Listening
+  Listening --> HearingMusic: music >= threshold for 3s
+  HearingMusic --> Listening: music drops
+  HearingMusic --> Identifying: 8s of music buffered
+  Identifying --> Matched: new track or not seen in 10 min
+  Identifying --> Tracking: same track as current
+  Identifying --> Backoff: no match
+  Matched --> Tracking: card shown
+  Tracking --> Identifying: every 30s (song changed?)
+  Tracking --> Listening: music stops > 5s
+  Backoff --> HearingMusic: wait 15s, 30s, 60s
+  Listening --> Paused: hotkey / tray
+  Paused --> Listening: resume
+```
+
+| Parameter | Default | Why |
+|---|---|---|
+| Music threshold | 0.5, smoothed over 3 s | Ignores brief stings and sound effects |
+| Query clip | 8 s | Reliable fingerprint; within SongRec's limit |
+| Re-check while matched | 30 s | Notices when the song changes without spamming requests |
+| No-match backoff | 15 s → 30 s → 60 s | Unknown film scores shouldn't cause dozens of calls |
+| Duplicate window | Same track within 10 min | Recurring themes don't re-trigger the card |
+| Card duration | 6 s, paused on hover | Enough time to heart it |
+| Retention | Forever | One row per song, so it stays small |
+
+Expect roughly 40–60 recognition calls for a 2-hour film.
+
+---
+
+## 7. Stack
+
+| Layer | Choice |
+|---|---|
+| Shell | Tauri v2 |
+| Backend | Rust (stable, MSVC toolchain), Tokio |
+| Audio capture | `windows` crate (process loopback, audio sessions) / `wasapi` |
+| DSP | `rubato`, `ringbuf` |
+| Classifier | YAMNet ONNX via `ort` |
+| Recognition | SongRec-derived Shazam signature + `reqwest` |
+| Storage | `rusqlite` (bundled), `tauri-plugin-store` |
+| Frontend | React + TypeScript (strict) + Vite |
+| Tauri plugins | tray-icon, global-shortcut, autostart, single-instance, store |
+| Packaging | NSIS installer via the Tauri bundler. Unsigned (SmartScreen warning is acceptable for an OSS project). |
+
+### Costs
+
+| Item | Cost | Key needed? |
+|---|---|---|
+| Shazam recognition (via SongRec approach) | Free | No |
+| YAMNet model | Free (Apache-2.0) | No |
+| All Rust crates / npm packages | Free, open source | No |
+| Spotify / YouTube links | Free (search URLs) | No |
+| Code signing certificate (optional) | Paid | Not needed |
+
+---
+
+## 8. Project structure
+
+```
+tune-song-overlay/
+├─ CLAUDE.md
+├─ LICENSE                      # GPL-3.0
+├─ README.md
+├─ docs/
+│  ├─ DESIGN.md                 # this file
+│  └─ mockup.html               # visual reference
+├─ scripts/                     # one-off tooling (e.g. YAMNet → ONNX)
+├─ src-tauri/
+│  ├─ src/
+│  │  ├─ main.rs                # setup, tray, windows, plugins
+│  │  ├─ commands.rs            # Tauri commands
+│  │  ├─ audio/
+│  │  │  ├─ mod.rs              # AudioSource trait
+│  │  │  ├─ windows/
+│  │  │  │  ├─ process_loopback.rs
+│  │  │  │  ├─ sessions.rs      # list apps playing audio
+│  │  │  │  └─ watcher.rs       # app start/stop
+│  │  │  └─ mixer.rs
+│  │  ├─ dsp/                   # resample, ring buffer
+│  │  ├─ classify/yamnet.rs
+│  │  ├─ recognise/
+│  │  │  ├─ mod.rs              # Recogniser trait, Track type
+│  │  │  └─ shazam/             # signature + client (credits SongRec)
+│  │  ├─ engine.rs              # state machine
+│  │  ├─ history.rs             # SQLite
+│  │  └─ overlay.rs             # positioning, NOACTIVATE, click-through
+│  ├─ models/yamnet.onnx
+│  └─ tauri.conf.json
+└─ src/
+   ├─ overlay/                  # indicator + card
+   └─ app/                      # History, Favourites, Apps, Settings
+```
+
+---
+
+## 9. Milestones
+
+Build **one milestone at a time**. Each ends with a manual check that the user runs on Windows.
+
+| # | Goal | Done when |
+|---|---|---|
+| **M0** | **Toolchain + scaffold.** Install and verify prerequisites (see CLAUDE.md). Create the Tauri v2 + React/TS project, GPL-3.0 licence, README stub, tray icon, and an overlay window showing a static Listening indicator bottom-right. | `npm run tauri dev` runs. The indicator sits bottom-right over a fullscreen video (Netflix app, Chrome, VLC) **without stealing focus or exiting fullscreen**. |
+| **M1** | **Per-app capture.** List audio apps, capture selected ones, mix, resample to 16 kHz mono, ring buffer. Debug-only hotkey dumps the last 10 s to WAV. | Chrome audio is captured. A Discord call running at the same time is **absent** from the WAV. Switching to headphones doesn't break capture. |
+| **M2** | **Identify on demand.** Shazam signature + client. `Ctrl+Alt+I` identifies from the buffer and logs the result. | Pressing the hotkey during a film logs the right song. |
+| **M3** | **Indicator + card.** All indicator states, card animation, clickable heart (NOACTIVATE + cursor-polling click-through), SQLite `songs` table + upsert + `toggle_favourite`. | M2's result shows as a card over fullscreen Netflix. Clicking the heart saves it **without leaving fullscreen**. |
+| **M4** | **Automatic.** YAMNet ONNX classifier + engine state machine + duplicate window + backoff. | A full film plays with no manual input. No cards appear during dialogue-only scenes. |
+| **M5** | **App window.** History / Favourites tabs with Found ×N, search + sort, Apps tab (both modes), settings, heart hotkey, remove song, CSV export. | Matches `docs/mockup.html`. |
+| **M6** | **Ship.** NSIS installer, autostart, first-run screen explaining what's captured and what's sent, README with screenshots. | A clean install on another Windows machine works. |
+
+---
+
+## 10. Risks and open questions
+
+| Risk | Level | Mitigation |
+|---|---|---|
+| Overlay steals focus / exits fullscreen | High | `WS_EX_NOACTIVATE` + non-focusable. Test in M0, and again in M3 when clicking the heart. |
+| Clicking the heart hits the video instead | Medium | If cursor polling is too slow, make the card region always clickable while visible. The hotkey covers the gap. |
+| Accuracy with music under dialogue | High | Prefer longer clips when the speech score is high; retry once with a fresh clip before backing off. |
+| Calls inside a selected browser | Medium | Capture is per app, so a Meet tab in Chrome would be captured. Document it; consider auto-pausing when the browser uses the mic. |
+| Process loopback on older Windows 10 | Medium | Check the build at startup; show a clear message. |
+| Exclusive-fullscreen apps hide the overlay | Low | Rare for video players; accept. |
+| Unofficial Shazam API breaks | Low | Shazam code is isolated behind the `Recogniser` trait; track SongRec for fixes. Show a clear "recognition unavailable" state rather than failing silently. |
+
+**Open questions**
+
+- Should the indicator be clickable (e.g. click to pause)? Current answer: no. Only the card is clickable.
+- When selected apps are running but silent, show the Listening ring? Current answer: yes, because capture is running.
+- Keep each individual sighting (time + source app) per song? Current answer: not for v1.
+- Should hearting add the song to a Spotify playlist? Later.
