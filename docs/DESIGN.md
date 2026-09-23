@@ -176,8 +176,9 @@ Mix down to mono and resample the device rate (usually 48 kHz) to **16 kHz mono*
 
 - A Tauri window: no decorations, transparent, always on top, hidden from the taskbar, `focusable: false`, no shadow.
 - Win32 extended style `WS_EX_NOACTIVATE` (plus `WS_EX_TOOLWINDOW`), so it can never take focus, even when clicked.
-- Click-through by default (`set_ignore_cursor_events(true)`). While the card is visible, Rust polls the cursor position (~30 ms). When the cursor is over the card rectangle, click-through is switched off; when it leaves or the card fades, it's switched back on.
-- Positioned in the bottom-right of the **work area** of the monitor containing the foreground window (`MonitorFromWindow(GetForegroundWindow())`). Repositioned when the foreground window changes.
+- Click-through by default (`WS_EX_TRANSPARENT | WS_EX_LAYERED`). While the card is visible, Rust polls the cursor position (~30 ms). When the cursor is over the card rectangle, click-through is switched off; when it leaves or the card fades, it's switched back on.
+- **After creation, never call Tauri/tao window setters on the overlay** (`show`, `hide`, `set_ignore_cursor_events`, `set_position`…). tao re-applies all its cached flags on any setter call, and after the first show it uses `SW_SHOW`, which activates the window. All show/hide/move/restyle goes through Win32 (`ShowWindowAsync(SW_SHOWNOACTIVATE)`, `SetWindowPos(SWP_NOACTIVATE)`, `SetWindowLongPtrW`). tao also adds `WS_EX_APPWINDOW`, which puts the window in Alt+Tab; we strip it. (Found in M0.)
+- Positioned in the bottom-right of the **work area** of the monitor containing the foreground window (`MonitorFromWindow(GetForegroundWindow())`). A watcher thread polls every 250 ms, repositions on change, and re-asserts topmost when the foreground window changes.
 - The React component animates indicator → card → indicator, pauses its timer on hover, and calls `toggle_favourite` on click.
 
 ### 5.6 Storage: `history.rs`

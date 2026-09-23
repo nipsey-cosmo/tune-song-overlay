@@ -1,0 +1,31 @@
+/* Tokens and indicator styles follow docs/mockup.html. */
+:root {
+  --accent: #ff6a5f;
+  --ring: rgba(238, 240, 243, 0.6);
+  --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --edge: 12px; /* gap between the indicator and the work-area corner */
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  font-family: var(--ui);
+}
+#root {
+  position: fixed;
+  right: var(--edge);
+  bottom: var(--edge);
+}
+.dot {
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  opacity: 0.75;
+}
+.dot[data-s="listening"] {
+  border: 2px solid var(--ring);
+}
