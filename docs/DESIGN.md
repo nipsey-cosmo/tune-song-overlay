@@ -83,6 +83,7 @@ Accent colour: `#FF6A5F`. Overlay font: Segoe UI Variable. All motion respects `
 
 - **Same track still playing, or back within 10 minutes:** nothing happens. No card and no count change.
 - **Found again later:** the card shows as normal (heart pre-filled if it's a favourite). The existing row is updated: `last_found_at = now` (it moves to the top), `last_source_app` updates, and `times_found += 1`.
+- **Decision (M3): a manual identify (`Ctrl+Alt+I`, tray) always shows the card**, also inside the 10 minutes. The count rule stays: the same song again in less than 10 minutes doesn't change its row.
 - The **Found ×N** count appears only in the app window, never on the overlay card.
 - Nothing is ever deleted automatically. The user can remove a song manually (right-click → Remove).
 
@@ -115,7 +116,7 @@ Apps are matched by executable name (e.g. `chrome.exe`). Show a "Playing now" ma
 
 ## 4. Architecture
 
-All audio work happens in the Rust backend. The React frontend only displays results. It receives events from Rust (`state-changed`, `track-identified`, `songs-changed`) and sends commands back (`pause`, `resume`, `set_apps`, `list_apps`, `identify_now`, `toggle_favourite`, `list_songs`, `remove_song`…).
+All audio work happens in the Rust backend. The React frontend only displays results. It receives events from Rust (`state-changed`, `track-identified`, `card-hover`, `songs-changed`) and sends commands back (`pause`, `resume`, `set_apps`, `list_apps`, `identify_now`, `toggle_favourite`, `set_card_rect`, `list_songs`, `remove_song`…). The frontend uses `@tauri-apps/api` for both.
 
 ```mermaid
 flowchart LR
@@ -179,7 +180,7 @@ Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A
 - **Signature (M2):** a port of SongRec's `algorithm.rs` and `signature_format.rs` (encode only), using `rustfft`. The Hanning window is computed instead of SongRec's 2,048-line table. Checked against SongRec's own test clip: 235 of the 255 peaks in a real Shazam signature of that clip match ours exactly, and Shazam identifies the clip from our signature.
 - The algorithm looks 46 FFT passes back, so the last 0.37 s of a clip adds no peaks. SongRec has the same limit.
 - **Request (M2):** the location and timezone in the request are SongRec's fixed values, never the user's. 10 s timeout. A fingerprint of 8 s is a few KB.
-- `Ctrl+Alt+I` and the tray's "Identify now" log the result until the card arrives (M3). A hotkey that another app already owns is logged, not fatal: the tray still works.
+- `Ctrl+Alt+I` and the tray's "Identify now" show the result as a card (M3) and log it. Only one identify runs at a time. A hotkey that another app already owns is logged, not fatal: the tray still works.
 - Network test: `identifies_a_real_song` sends one real fingerprint. It needs `TUNE_TEST_PCM` (see CLAUDE.md) and is skipped without it.
 
 ### 5.5 Overlay: `overlay.rs` + `src/overlay/`
@@ -190,6 +191,12 @@ Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A
 - **After creation, never call Tauri/tao window setters on the overlay** (`show`, `hide`, `set_ignore_cursor_events`, `set_position`…). tao re-applies all its cached flags on any setter call, and after the first show it uses `SW_SHOW`, which activates the window. All show/hide/move/restyle goes through Win32 (`ShowWindowAsync(SW_SHOWNOACTIVATE)`, `SetWindowPos(SWP_NOACTIVATE)`, `SetWindowLongPtrW`). tao also adds `WS_EX_APPWINDOW`, which puts the window in Alt+Tab; we strip it. (Found in M0.)
 - Positioned in the bottom-right of the **work area** of the monitor containing the foreground window (`MonitorFromWindow(GetForegroundWindow())`). A watcher thread polls every 250 ms, repositions on change, and re-asserts topmost when the foreground window changes.
 - The React component animates indicator → card → indicator, pauses its timer on hover, and calls `toggle_favourite` on click.
+- **Card hit test (M3):** when the card shows, the overlay sends its box (CSS px) with `set_card_rect`, and `null` when it hides. The watcher thread then polls every 30 ms instead of 250 ms. Rust, not the webview, decides "hover": a click-through window gets no mouse events, so the webview can't see the cursor leave. Rust sends `card-hover` (true/false) and the card pauses its timer on it.
+- `state-changed` carries `listening`, `music`, `identifying` or `paused`. M3 sends all but `music`, which needs the classifier (M4). `track-identified` carries `key`, `title`, `artist` and `favourite`.
+- The card has no background blur. A webview can only blur its own page, not the windows behind it.
+- **Decision (M3): make the window before `App::run`, not in a `setup` hook.** In `setup`, Tauri makes the window through a message and only logs a WebView2 failure: `build()` returns `Ok` and the first `hwnd()` fails with "the underlying handle is not available". Before `run`, `build()` returns the real error. All of the start code now runs there, so a start error shows a message box (a `setup` error is a panic).
+- **Start after a forced stop (M3):** a forced stop from a console (seen with Git Bash's `timeout`; `Stop-Process` doesn't cause it) can leave the old WebView2 browser process alive for about 50 s. In that time a new webview fails with `0x800700AA` ("The requested resource is in use"). `overlay::create` tries again each second for up to 90 s, then shows the error. Any other WebView2 error fails at once.
+- Debug builds only: `Ctrl+Alt+T` shows a test card with no Shazam request. It uses the real history, so it leaves one "Test card" row.
 
 ### 5.6 Storage: `history.rs`
 
@@ -215,12 +222,13 @@ CREATE INDEX idx_songs_first ON songs(first_found_at);
 CREATE INDEX idx_songs_times ON songs(times_found);
 ```
 
-- **Found:** a single upsert: `INSERT … ON CONFLICT(track_key) DO UPDATE SET last_found_at = excluded.last_found_at, last_source_app = excluded.last_source_app, times_found = times_found + 1`. The engine's 10-minute duplicate check runs before this.
+- **Found:** a single upsert: `INSERT … ON CONFLICT(track_key) DO UPDATE SET last_found_at = excluded.last_found_at, last_source_app = excluded.last_source_app, times_found = times_found + 1 WHERE excluded.last_found_at - songs.last_found_at >= 600000`. The `WHERE` is the 10-minute rule for the count (M3), so it also holds after a restart. The engine's own duplicate check (M4) decides if the card shows.
+- `last_source_app` is the first selected app that plays audio at the time of the query. The mixer adds the streams together, so two apps that play at the same time can't be told apart.
 - **List:** one command, `list_songs(tab, query, sort)`. Favourites adds `WHERE favourited_at IS NOT NULL`.
 - **Search:** `title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR last_source_app LIKE ?1` (case-insensitive), called ~150 ms after typing stops. Move to FTS5 only if needed.
 - **Sort:** `last_found_at DESC` / `first_found_at DESC` / `times_found DESC, last_found_at DESC` / `title COLLATE NOCASE` / `artist COLLATE NOCASE, title COLLATE NOCASE`.
-- **Heart** sets `favourited_at`; un-heart clears it.
-- **Cover art** is cached on first find to `%APPDATA%\Tune\art\`.
+- **Heart** sets `favourited_at`; un-heart clears it. `toggle_favourite(key)` returns the new state.
+- **Cover art** is cached on first find to `%APPDATA%\Tune\art\`. **Decision (M3):** M3 stores `art_url` only. The download and the cache arrive in M5, with the first screen that shows cover art.
 - Use simple numbered migrations (`PRAGMA user_version`).
 - Settings: `tauri-plugin-store` (JSON).
 
@@ -272,7 +280,7 @@ Expect roughly 40–60 recognition calls for a 2-hour film.
 | Classifier | YAMNet ONNX via `ort` |
 | Recognition | SongRec-derived Shazam signature (`rustfft`, `crc32fast`, `base64`) + `reqwest` with Windows' own TLS (`native-tls`), `serde_json`, `uuid` |
 | Storage | `rusqlite` (bundled), `tauri-plugin-store` |
-| Frontend | React + TypeScript (strict) + Vite |
+| Frontend | React + TypeScript (strict) + Vite, `@tauri-apps/api` (events and commands) |
 | Tauri plugins | tray-icon, global-shortcut, autostart, single-instance, store |
 | Packaging | NSIS installer via the Tauri bundler. Unsigned (SmartScreen warning is acceptable for an OSS project). |
 
@@ -301,7 +309,7 @@ tune-song-overlay/
 ├─ scripts/                     # one-off tooling (e.g. YAMNet → ONNX)
 ├─ src-tauri/
 │  ├─ src/
-│  │  ├─ main.rs                # setup, tray, windows, plugins
+│  │  ├─ main.rs                # start, tray, hotkeys, identify
 │  │  ├─ commands.rs            # Tauri commands
 │  │  ├─ audio/
 │  │  │  ├─ mod.rs              # AudioSource trait
@@ -319,6 +327,7 @@ tune-song-overlay/
 │  │  ├─ engine.rs              # state machine
 │  │  ├─ history.rs             # SQLite
 │  │  └─ overlay.rs             # positioning, NOACTIVATE, click-through
+│  ├─ capabilities/overlay.json # the overlay may listen for events, nothing more
 │  ├─ models/yamnet.onnx
 │  └─ tauri.conf.json
 └─ src/
@@ -339,7 +348,7 @@ Build **one milestone at a time**. Each ends with a manual check that the user r
 | **M2** | **Identify on demand.** Shazam signature + client. `Ctrl+Alt+I` identifies from the buffer and logs the result. | Pressing the hotkey during a film logs the right song. |
 | **M3** | **Indicator + card.** All indicator states, card animation, clickable heart (NOACTIVATE + cursor-polling click-through), SQLite `songs` table + upsert + `toggle_favourite`. | M2's result shows as a card over fullscreen Netflix. Clicking the heart saves it **without leaving fullscreen**. |
 | **M4** | **Automatic.** YAMNet ONNX classifier + engine state machine + duplicate window + backoff. | A full film plays with no manual input. No cards appear during dialogue-only scenes. |
-| **M5** | **App window.** History / Favourites tabs with Found ×N, search + sort, Apps tab (both modes), settings, heart hotkey, remove song, CSV export. | Matches `docs/mockup.html`. |
+| **M5** | **App window.** History / Favourites tabs with Found ×N, search + sort, cover art cache, Apps tab (both modes), settings, heart hotkey, remove song, CSV export. | Matches `docs/mockup.html`. |
 | **M6** | **Ship.** NSIS installer, autostart, first-run screen explaining what's captured and what's sent, README with screenshots. | A clean install on another Windows machine works. |
 
 ---
