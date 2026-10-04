@@ -45,8 +45,6 @@ impl History {
     }
 
     /// The last `secs` seconds (at most 12), oldest first.
-    // Only the debug dump calls it until identify arrives (M2).
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn last(&self, secs: usize) -> Vec<f32> {
         let ring = self.lock();
         let len = ring.data.len();

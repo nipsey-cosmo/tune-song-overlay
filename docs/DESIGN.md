@@ -174,7 +174,13 @@ Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A
 
 - A small `Recogniser` trait: it takes a fingerprint (never raw audio) and returns `Option<Track>` (title, artist, album, cover-art URL, links, track ID). There's only one implementation (Shazam). The trait just keeps Shazam-specific code isolated so it can be swapped later if needed.
 - **Shazam (no API key):** signature generation and request format adapted from [SongRec](https://github.com/marin-m/SongRec) (Rust, GPL-3.0). It's free and accurate, but it's an unofficial API and may occasionally break. Keep all Shazam-specific code inside `recognise/shazam/`, with a header comment crediting SongRec.
-- Spotify / YouTube links are plain search URLs. No API is needed.
+- Spotify / YouTube links are plain search URLs. No API is needed. `Track` doesn't carry them: the app window builds them from title + artist (M5).
+- **Decision (M2): the trait has two steps.** `fingerprint(samples)` runs on the machine and returns `None` for silence, so silence never makes a request. `recognise(&fingerprint)` is the only step that uses the network, and it can't be given audio. It returns `Ok(None)` for "no match" and `Err` when Shazam can't be reached or rate-limits us.
+- **Signature (M2):** a port of SongRec's `algorithm.rs` and `signature_format.rs` (encode only), using `rustfft`. The Hanning window is computed instead of SongRec's 2,048-line table. Checked against SongRec's own test clip: 235 of the 255 peaks in a real Shazam signature of that clip match ours exactly, and Shazam identifies the clip from our signature.
+- The algorithm looks 46 FFT passes back, so the last 0.37 s of a clip adds no peaks. SongRec has the same limit.
+- **Request (M2):** the location and timezone in the request are SongRec's fixed values, never the user's. 10 s timeout. A fingerprint of 8 s is a few KB.
+- `Ctrl+Alt+I` and the tray's "Identify now" log the result until the card arrives (M3). A hotkey that another app already owns is logged, not fatal: the tray still works.
+- Network test: `identifies_a_real_song` sends one real fingerprint. It needs `TUNE_TEST_PCM` (see CLAUDE.md) and is skipped without it.
 
 ### 5.5 Overlay: `overlay.rs` + `src/overlay/`
 
@@ -264,7 +270,7 @@ Expect roughly 40–60 recognition calls for a 2-hour film.
 | Audio capture | `windows` crate (process loopback, audio sessions); Windows resamples to 16 kHz mono |
 | DSP | `ringbuf` (lock-free SPSC queues) |
 | Classifier | YAMNet ONNX via `ort` |
-| Recognition | SongRec-derived Shazam signature + `reqwest` |
+| Recognition | SongRec-derived Shazam signature (`rustfft`, `crc32fast`, `base64`) + `reqwest` with Windows' own TLS (`native-tls`), `serde_json`, `uuid` |
 | Storage | `rusqlite` (bundled), `tauri-plugin-store` |
 | Frontend | React + TypeScript (strict) + Vite |
 | Tauri plugins | tray-icon, global-shortcut, autostart, single-instance, store |
