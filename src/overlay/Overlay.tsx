@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-// "music" arrives with the classifier (M4). Rust hides the whole window while paused.
+// Rust hides the whole window while paused.
 type State = "listening" | "music" | "identifying" | "paused";
 type Track = { key: string; title: string; artist: string; favourite: boolean };
 

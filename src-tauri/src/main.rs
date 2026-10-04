@@ -2,15 +2,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod classify;
 mod commands;
+mod engine;
 mod history;
 mod overlay;
 mod recognise;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use anyhow::Context;
 use serde_json::json;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -18,6 +22,8 @@ use tauri::{App, AppHandle, Emitter, Manager};
 
 use audio::windows::WindowsSource;
 use audio::{AudioSource, History};
+use classify::Yamnet;
+use engine::Engine;
 use history::Songs;
 use recognise::shazam::Shazam;
 use recognise::{Recogniser, Track};
@@ -25,8 +31,21 @@ use recognise::{Recogniser, Track};
 /// Seconds of audio in a query (DESIGN.md §6).
 const QUERY_SECS: usize = 8;
 
+/// The classifier scores one patch this often (DESIGN.md §5.3).
+const FRAME: Duration = Duration::from_millis(480);
+/// Frames in the mean score: about 3 s, so a short sting or sound effect isn't "music".
+const SMOOTH: usize = 6;
+/// Music plays when the mean score is this or more.
+/// ponytail: a constant until the sensitivity setting (M5). Debug builds log the score.
+const THRESHOLD: f32 = 0.5;
+
 /// One identify at a time. A second press while Shazam answers does nothing.
 static IDENTIFYING: AtomicBool = AtomicBool::new(false);
+/// The classifier hears music now.
+static MUSIC: AtomicBool = AtomicBool::new(false);
+/// A manual identify waits for its card. The open query shows it, also if the engine
+/// started that query.
+static SHOW_CARD: AtomicBool = AtomicBool::new(false);
 
 /// Capture state shared by the tray, hotkeys and (later) commands.
 struct Capture {
@@ -71,6 +90,8 @@ fn start(app: &App) -> anyhow::Result<()> {
         apps: audio::default_apps(),
     });
     app.manage(Shazam::new()?);
+    app.manage(Mutex::new(Engine::default()));
+    let yamnet = Yamnet::new()?;
     overlay::create(app)?;
     tray(app)?;
     // Another app can own a hotkey. The tray still works, so that isn't fatal.
@@ -79,7 +100,70 @@ fn start(app: &App) -> anyhow::Result<()> {
     }
     log_apps(app.handle());
     set_paused(app.handle(), false);
+    let handle = app.handle().clone();
+    thread::Builder::new()
+        .name("classify".into())
+        .spawn(move || classify(&handle, yamnet))
+        .context("couldn't start the classifier thread")?;
     Ok(())
+}
+
+/// The classifier worker: scores the newest audio twice a second, and starts an identify
+/// when the engine says so. All of it runs on this machine.
+fn classify(app: &AppHandle, mut yamnet: Yamnet) {
+    let history = app.state::<Capture>().history.clone();
+    let mut scores = [0.0f32; SMOOTH];
+    loop {
+        thread::sleep(FRAME);
+        if overlay::is_paused() {
+            // Capture is off. Start from "no music" after a resume.
+            scores = [0.0; SMOOTH];
+        } else {
+            let audio = history.last(1);
+            // Silence isn't music. No model run, so Tune uses almost no CPU when no app plays.
+            let score = if audio.iter().all(|&s| s == 0.0) {
+                0.0
+            } else {
+                yamnet.music(&audio).unwrap_or_else(|e| {
+                    eprintln!("classify: {e:#}");
+                    0.0
+                })
+            };
+            scores.rotate_left(1);
+            scores[SMOOTH - 1] = score;
+        }
+        let mean = scores.iter().sum::<f32>() / SMOOTH as f32;
+        let music = mean >= THRESHOLD;
+        if MUSIC.swap(music, Ordering::Relaxed) != music {
+            #[cfg(debug_assertions)]
+            eprintln!("classify: music {music} (score {mean:.2})");
+            emit_state(app);
+        }
+        let engine = app.state::<Mutex<Engine>>();
+        let ask = engine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tick(now_ms(), music);
+        if ask {
+            identify_now(app, false);
+        }
+    }
+}
+
+/// Tells the overlay which indicator to show (DESIGN.md §3.1). `overlay::set_paused`
+/// sends "paused", and the window is hidden in that time.
+fn emit_state(app: &AppHandle) {
+    if overlay::is_paused() {
+        return;
+    }
+    let state = if IDENTIFYING.load(Ordering::Relaxed) {
+        "identifying"
+    } else if MUSIC.load(Ordering::Relaxed) {
+        "music"
+    } else {
+        "listening"
+    };
+    let _ = app.emit("state-changed", state);
 }
 
 /// Unix time in ms, as the `songs` table keeps it.
@@ -149,9 +233,14 @@ fn playing_app(cap: &Capture) -> Option<String> {
         .map(|a| a.exe)
 }
 
-/// Fingerprints the last 8 s, asks Shazam and shows the song as a card. Only the
-/// fingerprint leaves the machine (hard constraint 3).
-fn identify_now(app: &AppHandle) {
+/// Fingerprints the last 8 s, asks Shazam and shows a new find as a card. Only the
+/// fingerprint leaves the machine (hard constraint 3). `manual` is the hotkey or the tray:
+/// it always shows the card. The engine's own queries show a song once in 10 minutes
+/// (DESIGN.md §3.3).
+fn identify_now(app: &AppHandle, manual: bool) {
+    if manual {
+        SHOW_CARD.store(true, Ordering::Relaxed);
+    }
     if IDENTIFYING.swap(true, Ordering::Relaxed) {
         return;
     }
@@ -161,33 +250,48 @@ fn identify_now(app: &AppHandle) {
     let shazam = app.state::<Shazam>().inner().clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        identify(&app, &shazam, &samples, source_app.as_deref()).await;
+        let track = identify(&app, &shazam, &samples).await;
+        let manual = SHOW_CARD.swap(false, Ordering::Relaxed);
+        // A pause while Shazam answered: the overlay is hidden, so drop the answer.
+        let paused = overlay::is_paused();
+        // The engine gets the answer before the next query can start.
+        let key = track.as_ref().map(|t| t.key.as_str());
+        let engine = app.state::<Mutex<Engine>>();
+        let new = !paused
+            && engine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .answer(now_ms(), key);
         IDENTIFYING.store(false, Ordering::Relaxed);
+        emit_state(&app);
+        let Some(track) = track.filter(|_| !paused) else {
+            return;
+        };
+        if manual || new {
+            found(&app, &track, source_app.as_deref());
+        } else {
+            eprintln!("identify: \"{}\" again, no card", track.title);
+        }
     });
 }
 
-async fn identify(app: &AppHandle, shazam: &Shazam, samples: &[f32], source_app: Option<&str>) {
+async fn identify(app: &AppHandle, shazam: &Shazam, samples: &[f32]) -> Option<Track> {
     // Pause clears the history, so a paused app also ends here.
     let Some(fingerprint) = Shazam::fingerprint(samples) else {
         eprintln!("identify: no sound from the selected apps");
-        return;
+        return None;
     };
-    let _ = app.emit("state-changed", "identifying");
-    let result = shazam.recognise(&fingerprint).await;
-    // A pause while Shazam answered: the overlay is hidden, so drop the answer.
-    if overlay::is_paused() {
-        return;
-    }
-    let _ = app.emit("state-changed", "listening");
-    match result {
-        Ok(Some(track)) => found(app, &track, source_app),
+    emit_state(app);
+    match shazam.recognise(&fingerprint).await {
+        Ok(Some(track)) => return Some(track),
         Ok(None) => eprintln!("identify: no match"),
         Err(e) => eprintln!("identify: failed: {e:#}"),
     }
+    None
 }
 
-/// Saves the sighting and shows the card. A manual identify always shows the card; the
-/// history decides if the sighting counts (DESIGN.md §3.3).
+/// Saves the sighting and shows the card. The history decides if the sighting counts
+/// (DESIGN.md §3.3).
 fn found(app: &AppHandle, track: &Track, source_app: Option<&str>) {
     eprintln!(
         "identify: \"{}\" by {} (key: {}, from: {})",
@@ -231,7 +335,7 @@ fn tray(app: &App) -> tauri::Result<()> {
                 set_paused(app, paused);
                 let _ = pause.set_text(if paused { "Resume" } else { "Pause" });
             }
-            "identify" => identify_now(app),
+            "identify" => identify_now(app, true),
             "quit" => app.exit(0),
             _ => {}
         });
@@ -265,7 +369,7 @@ fn hotkeys(app: &App) -> anyhow::Result<()> {
                     return;
                 }
                 if shortcut == &identify {
-                    identify_now(app);
+                    identify_now(app, true);
                 }
                 #[cfg(debug_assertions)]
                 if shortcut == &dump {

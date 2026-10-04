@@ -165,17 +165,9 @@ mod tests {
     #[test]
     #[ignore]
     fn identifies_a_real_song() {
-        let Ok(path) = std::env::var("TUNE_TEST_PCM") else {
-            eprintln!("TUNE_TEST_PCM is not set: skipped");
+        let Some(samples) = crate::audio::test_pcm() else {
             return;
         };
-        let samples: Vec<f32> = std::fs::read(path)
-            .unwrap()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect();
         // The last 8 s at most, as the app sends.
         let clip = &samples[samples.len().saturating_sub(8 * 16_000)..];
         let fingerprint = Shazam::fingerprint(clip).unwrap();
