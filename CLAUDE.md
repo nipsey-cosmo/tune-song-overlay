@@ -56,5 +56,8 @@ npm run tauri dev          # run the app
 npm run tauri build        # NSIS installer
 cd src-tauri && cargo test
 cd src-tauri && cargo test -- --ignored --nocapture   # hardware tests: real capture, plays two quiet tones (needs Python)
+# Network test: one real Shazam request. The file is raw 16 kHz mono f32 samples
+# (ffmpeg -i song.mp3 -ar 16000 -ac 1 -f f32le song.pcm). Skipped if TUNE_TEST_PCM is not set.
+cd src-tauri && TUNE_TEST_PCM=/path/to/song.pcm cargo test shazam -- --ignored --nocapture
 cd src-tauri && cargo clippy -- -D warnings
 ```
