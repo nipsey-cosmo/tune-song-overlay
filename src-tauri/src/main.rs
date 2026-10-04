@@ -3,6 +3,7 @@
 
 mod audio;
 mod overlay;
+mod recognise;
 
 use std::sync::{Arc, Mutex};
 
@@ -12,12 +13,15 @@ use tauri::{App, AppHandle, Manager};
 
 use audio::windows::WindowsSource;
 use audio::{AudioSource, History};
+use recognise::shazam::Shazam;
+use recognise::Recogniser;
+
+/// Seconds of audio in a query (DESIGN.md §6).
+const QUERY_SECS: usize = 8;
 
 /// Capture state shared by the tray, hotkeys and (later) commands.
 struct Capture {
     source: Mutex<WindowsSource>,
-    // Only the debug dump reads it until identify arrives (M2).
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     history: Arc<History>,
     apps: Vec<String>,
 }
@@ -38,10 +42,13 @@ fn main() {
                 history,
                 apps: audio::default_apps(),
             });
+            app.manage(Shazam::new()?);
             overlay::create(app.handle())?;
             tray(app)?;
-            #[cfg(debug_assertions)]
-            debug_hotkey(app)?;
+            // Another app can own a hotkey. The tray still works, so that isn't fatal.
+            if let Err(e) = hotkeys(app) {
+                eprintln!("hotkeys: couldn't register: {e:#}");
+            }
             log_apps(app.handle());
             set_paused(app.handle(), false);
             Ok(())
@@ -101,12 +108,39 @@ fn log_apps(app: &AppHandle) {
     }
 }
 
-/// M1 tray: Pause/Resume and Quit. Identify now, History, Favourites and Settings
+/// Fingerprints the last 8 s and logs what Shazam says. Only the fingerprint leaves the
+/// machine (hard constraint 3). M3 turns the log line into the card.
+fn identify_now(app: &AppHandle) {
+    let samples = app.state::<Capture>().history.last(QUERY_SECS);
+    let shazam = app.state::<Shazam>().inner().clone();
+    tauri::async_runtime::spawn(async move {
+        // Pause clears the history, so a paused app also ends here.
+        let Some(fingerprint) = Shazam::fingerprint(&samples) else {
+            eprintln!("identify: no sound from the selected apps");
+            return;
+        };
+        match shazam.recognise(&fingerprint).await {
+            Ok(Some(t)) => eprintln!(
+                "identify: \"{}\" by {} (album: {}, key: {}, art: {})",
+                t.title,
+                t.artist,
+                t.album.as_deref().unwrap_or("-"),
+                t.key,
+                t.art_url.as_deref().unwrap_or("-"),
+            ),
+            Ok(None) => eprintln!("identify: no match"),
+            Err(e) => eprintln!("identify: failed: {e:#}"),
+        }
+    });
+}
+
+/// M2 tray: Pause/Resume, Identify now and Quit. History, Favourites and Settings
 /// arrive with the milestones that make them do something.
 fn tray(app: &App) -> tauri::Result<()> {
     let pause = MenuItem::with_id(app, "pause", "Pause", true, None::<&str>)?;
+    let identify = MenuItem::with_id(app, "identify", "Identify now", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&pause, &quit])?;
+    let menu = Menu::with_items(app, &[&pause, &identify, &quit])?;
 
     let mut tray = TrayIconBuilder::with_id("tune")
         .tooltip("Tune")
@@ -118,6 +152,7 @@ fn tray(app: &App) -> tauri::Result<()> {
                 set_paused(app, paused);
                 let _ = pause.set_text(if paused { "Resume" } else { "Pause" });
             }
+            "identify" => identify_now(app),
             "quit" => app.exit(0),
             _ => {}
         });
@@ -128,17 +163,30 @@ fn tray(app: &App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Debug builds only: Ctrl+Alt+D writes the last 10 s of captured audio to a WAV in %TEMP%.
-#[cfg(debug_assertions)]
-fn debug_hotkey(app: &App) -> anyhow::Result<()> {
-    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
+/// Ctrl+Alt+I identifies the song now. Debug builds only: Ctrl+Alt+D writes the last 10 s
+/// of captured audio to a WAV in %TEMP%.
+fn hotkeys(app: &App) -> anyhow::Result<()> {
+    use tauri_plugin_global_shortcut::{Builder, Code, Modifiers, Shortcut, ShortcutState};
 
-    let dump = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD);
+    let mods = Some(Modifiers::CONTROL | Modifiers::ALT);
+    let identify = Shortcut::new(mods, Code::KeyI);
+    let builder = Builder::new().with_shortcut(identify)?;
+    #[cfg(debug_assertions)]
+    let dump = Shortcut::new(mods, Code::KeyD);
+    #[cfg(debug_assertions)]
+    let builder = builder.with_shortcut(dump)?;
+
     app.handle().plugin(
-        tauri_plugin_global_shortcut::Builder::new()
-            .with_shortcut(dump)?
+        builder
             .with_handler(move |app, shortcut, event| {
-                if shortcut == &dump && event.state() == ShortcutState::Pressed {
+                if event.state() != ShortcutState::Pressed {
+                    return;
+                }
+                if shortcut == &identify {
+                    identify_now(app);
+                }
+                #[cfg(debug_assertions)]
+                if shortcut == &dump {
                     dump_wav(app);
                 }
             })
