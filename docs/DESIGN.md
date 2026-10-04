@@ -147,16 +147,20 @@ Threads: one capture thread per selected app, one DSP/classifier worker, and one
 
 - Use **process loopback**: `ActivateAudioInterfaceAsync` with `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK` and `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`. This captures an app and its child processes, which matters for browsers.
 - "Only these apps" mode: one stream per selected app, mixed together. "All apps except" mode: `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` for the excluded apps.
-- The app picker enumerates audio sessions via `IAudioSessionManager2`.
-- Watch for selected apps starting and stopping, and (re)open streams accordingly.
+- Each stream targets the **root process** of a selected app: a process whose parent is not the same executable. The process tree mode then covers its children (browser audio plays from a child process).
+- The app picker enumerates audio sessions via `IAudioSessionManager2`, on render endpoints only.
+- Watch for selected apps starting and stopping, and (re)open streams accordingly. M1 polls the process list every 2 s.
 - Per-app capture should survive output-device changes (headphones plugged in, Bluetooth connecting). **Verify this in M1.**
-- Expose a platform-neutral `AudioSource` trait (start, stop, list apps, sample stream).
-- Build with the `windows` crate for the activation API, or the `wasapi` crate if its application-loopback support covers our needs. Decide in M1 and record the decision in this doc.
-- Check the Windows build at startup. Process loopback needs a recent Windows 10 or Windows 11 build. Show a clear message if it's unsupported.
+- Expose a platform-neutral `AudioSource` trait (start, stop, list apps). Streams write into a shared `History`.
+- **Decision (M1): the `windows` crate directly, not `wasapi`.** Both are thin layers over the same API, so performance is the same. `wasapi` 0.24 depends on `windows` 0.62 while Tauri uses 0.61, which would compile two copies of the bindings. Its application-loopback example also reads into a growing `VecDeque`, and our capture loop must not allocate. We need the `windows` crate anyway for sessions, process lists and the overlay.
+- **Gotcha:** wrap the activation `PROPVARIANT` in `ManuallyDrop`. The `windows` crate's `Drop` for it calls `PropVariantClear`, which frees the blob pointer (our stack) and corrupts the heap (`STATUS_HEAP_CORRUPTION`).
+- Check the Windows build at startup (`RtlGetVersion`, build 19041 = Windows 10 2004 or later). Show a clear message if it's unsupported.
 
-### 5.2 Resampling: `dsp/`
+### 5.2 Format and mixing: `audio/mixer.rs`
 
-Mix down to mono and resample the device rate (usually 48 kHz) to **16 kHz mono** with `rubato`. YAMNet and the Shazam signature both expect 16 kHz mono, so one ring buffer (`ringbuf`) serves both.
+**Decision (M1): Windows does the resample, not `rubato`.** A process-loopback client has no mix format (`GetMixFormat` returns `E_NOTIMPL`), so the audio engine always converts to the format the app asks for. We ask for **16 kHz mono f32** with `AUTOCONVERTPCM | SRC_DEFAULT_QUALITY`: one resample by Windows instead of two, less CPU and one fewer crate. YAMNet and the Shazam signature both expect 16 kHz mono.
+
+Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A mixer thread wakes every 50 ms and adds exactly as many samples as wall-clock time says are due. A stream that is short contributes silence, so the 12 s `History` always stays in real time, even when no selected app plays. A stream more than 0.5 s ahead loses its oldest samples, so clock drift can't build up latency.
 
 ### 5.3 Music classifier: `classify/`
 
@@ -257,8 +261,8 @@ Expect roughly 40–60 recognition calls for a 2-hour film.
 |---|---|
 | Shell | Tauri v2 |
 | Backend | Rust (stable, MSVC toolchain), Tokio |
-| Audio capture | `windows` crate (process loopback, audio sessions) / `wasapi` |
-| DSP | `rubato`, `ringbuf` |
+| Audio capture | `windows` crate (process loopback, audio sessions); Windows resamples to 16 kHz mono |
+| DSP | `ringbuf` (lock-free SPSC queues) |
 | Classifier | YAMNet ONNX via `ort` |
 | Recognition | SongRec-derived Shazam signature + `reqwest` |
 | Storage | `rusqlite` (bundled), `tauri-plugin-store` |
@@ -296,11 +300,12 @@ tune-song-overlay/
 │  │  ├─ audio/
 │  │  │  ├─ mod.rs              # AudioSource trait
 │  │  │  ├─ windows/
+│  │  │  │  ├─ mod.rs           # WindowsSource, Windows build check
 │  │  │  │  ├─ process_loopback.rs
 │  │  │  │  ├─ sessions.rs      # list apps playing audio
-│  │  │  │  └─ watcher.rs       # app start/stop
-│  │  │  └─ mixer.rs
-│  │  ├─ dsp/                   # resample, ring buffer
+│  │  │  │  └─ watcher.rs       # app start/stop + mixer tick
+│  │  │  ├─ mixer.rs            # mix + 12 s History
+│  │  │  └─ dump.rs             # debug-only WAV dump
 │  │  ├─ classify/yamnet.rs
 │  │  ├─ recognise/
 │  │  │  ├─ mod.rs              # Recogniser trait, Track type
@@ -324,7 +329,7 @@ Build **one milestone at a time**. Each ends with a manual check that the user r
 | # | Goal | Done when |
 |---|---|---|
 | **M0** | **Toolchain + scaffold.** Install and verify prerequisites (see CLAUDE.md). Create the Tauri v2 + React/TS project, GPL-3.0 licence, README stub, tray icon, and an overlay window showing a static Listening indicator bottom-right. | `npm run tauri dev` runs. The indicator sits bottom-right over a fullscreen video (Netflix app, Chrome, VLC) **without stealing focus or exiting fullscreen**. |
-| **M1** | **Per-app capture.** List audio apps, capture selected ones, mix, resample to 16 kHz mono, ring buffer. Debug-only hotkey dumps the last 10 s to WAV. | Chrome audio is captured. A Discord call running at the same time is **absent** from the WAV. Switching to headphones doesn't break capture. |
+| **M1** | **Per-app capture.** List audio apps, capture selected ones (browsers + VLC until M5), mix into 16 kHz mono history. Debug-only `Ctrl+Alt+D` dumps the last 10 s to WAV in `%TEMP%`. | Chrome audio is captured. A Discord call running at the same time is **absent** from the WAV. Switching to headphones doesn't break capture. |
 | **M2** | **Identify on demand.** Shazam signature + client. `Ctrl+Alt+I` identifies from the buffer and logs the result. | Pressing the hotkey during a film logs the right song. |
 | **M3** | **Indicator + card.** All indicator states, card animation, clickable heart (NOACTIVATE + cursor-polling click-through), SQLite `songs` table + upsert + `toggle_favourite`. | M2's result shows as a card over fullscreen Netflix. Clicking the heart saves it **without leaving fullscreen**. |
 | **M4** | **Automatic.** YAMNet ONNX classifier + engine state machine + duplicate window + backoff. | A full film plays with no manual input. No cards appear during dialogue-only scenes. |

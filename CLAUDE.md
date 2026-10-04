@@ -55,5 +55,6 @@ npm install
 npm run tauri dev          # run the app
 npm run tauri build        # NSIS installer
 cd src-tauri && cargo test
+cd src-tauri && cargo test -- --ignored --nocapture   # hardware tests: real capture, plays two quiet tones (needs Python)
 cd src-tauri && cargo clippy -- -D warnings
 ```

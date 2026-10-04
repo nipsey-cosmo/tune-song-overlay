@@ -1,0 +1,52 @@
+//! Lists apps that have audio sessions, for the app picker (DESIGN.md §3.5).
+
+use std::collections::HashMap;
+
+use windows::core::{Interface, Result};
+use windows::Win32::Media::Audio::{
+    eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
+    IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+};
+
+use super::watcher::processes;
+use crate::audio::AppInfo;
+
+pub fn list_apps() -> Result<Vec<AppInfo>> {
+    let names: HashMap<u32, String> = processes()?.into_iter().map(|p| (p.pid, p.exe)).collect();
+    let mut apps: Vec<AppInfo> = Vec::new();
+    // SAFETY: COM calls with objects created here.
+    unsafe {
+        // Fails harmlessly if this thread is already in another apartment (e.g. the UI thread).
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        // Output (render) endpoints only. Tune never touches an input device (hard constraint 1).
+        let devices = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        for i in 0..devices.GetCount()? {
+            let manager: IAudioSessionManager2 = devices.Item(i)?.Activate(CLSCTX_ALL, None)?;
+            let sessions = manager.GetSessionEnumerator()?;
+            for j in 0..sessions.GetCount()? {
+                let session = sessions.GetSession(j)?;
+                let Ok(pid) = session.cast::<IAudioSessionControl2>()?.GetProcessId() else {
+                    continue;
+                };
+                // pid 0 is the system sounds session.
+                let Some(exe) = names.get(&pid).filter(|_| pid != 0) else {
+                    continue;
+                };
+                let playing = session.GetState()? == AudioSessionStateActive;
+                match apps.iter_mut().find(|a| &a.exe == exe) {
+                    Some(app) => app.playing |= playing,
+                    None => apps.push(AppInfo {
+                        exe: exe.clone(),
+                        playing,
+                    }),
+                }
+            }
+        }
+    }
+    apps.sort_by(|a, b| a.exe.cmp(&b.exe));
+    Ok(apps)
+}

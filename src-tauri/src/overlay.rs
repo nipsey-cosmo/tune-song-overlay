@@ -34,7 +34,7 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
     WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0,
 );
 
-// ponytail: global flag until capture exists and owns the running/paused state (M1/M4).
+// ponytail: global flag until the engine owns the running/paused state (M4).
 static PAUSED: AtomicBool = AtomicBool::new(false);
 
 pub fn create(app: &AppHandle) -> anyhow::Result<()> {
@@ -61,9 +61,14 @@ pub fn create(app: &AppHandle) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Flips pause and returns the new state. Paused hides the indicator (hard constraint 5).
-pub fn toggle_paused(app: &AppHandle) -> bool {
-    let paused = !PAUSED.fetch_xor(true, Ordering::Relaxed);
+pub fn is_paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+
+/// Hides the indicator while paused (hard constraint 5). The caller stops capture before
+/// hiding and shows the indicator before capture starts again.
+pub fn set_paused(app: &AppHandle, paused: bool) {
+    PAUSED.store(paused, Ordering::Relaxed);
     if let Some(hwnd) = app.get_webview_window(LABEL).and_then(|w| w.hwnd().ok()) {
         // Immediate feedback; the watcher also enforces this every tick.
         // SAFETY: plain Win32 call on our own live window handle.
@@ -71,7 +76,6 @@ pub fn toggle_paused(app: &AppHandle) -> bool {
             let _ = ShowWindowAsync(hwnd, if paused { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
     }
-    paused
 }
 
 fn watch(hwnd: HWND) {
