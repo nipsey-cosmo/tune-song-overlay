@@ -1,5 +1,119 @@
-// M0: static Listening ring. The other states, the card and the heart arrive in M3.
-// Rust hides the whole window while paused, so there is no "paused" look here.
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+// "music" arrives with the classifier (M4). Rust hides the whole window while paused.
+type State = "listening" | "music" | "identifying" | "paused";
+type Track = { key: string; title: string; artist: string; favourite: boolean };
+
+/** How long the card stays, in ms (DESIGN.md §6). The time doesn't run while hovered. */
+const HOLD = 6000;
+const LABELS: Record<State, string> = {
+  listening: "Tune is listening",
+  music: "Music detected",
+  identifying: "Identifying song",
+  paused: "Tune is paused",
+};
+
 export function Overlay() {
-  return <div className="dot" data-s="listening" role="img" aria-label="Tune is listening" />;
+  const [state, setState] = useState<State>("listening");
+  const [track, setTrack] = useState<Track | null>(null);
+  const [favourite, setFavourite] = useState(false);
+  const [shown, setShown] = useState(false);
+  const [hover, setHover] = useState(false);
+  const [pop, setPop] = useState(false);
+  const card = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLElement>(null);
+  // The timer reads this on each frame, so a hover change doesn't restart it.
+  const hovering = useRef(false);
+
+  useEffect(() => {
+    const listeners = [
+      listen<State>("state-changed", (e) => {
+        setState(e.payload);
+        if (e.payload === "paused") setShown(false);
+      }),
+      listen<Track>("track-identified", (e) => {
+        setTrack(e.payload);
+        setFavourite(e.payload.favourite);
+        setShown(true);
+      }),
+      // The window is click-through unless the cursor is over the card, so the webview
+      // gets no reliable mouseleave. Rust watches the cursor and tells us.
+      listen<boolean>("card-hover", (e) => {
+        hovering.current = e.payload;
+        setHover(e.payload);
+      }),
+    ];
+    return () => listeners.forEach((l) => void l.then((unlisten) => unlisten()));
+  }, []);
+
+  // Tell Rust where the card is, so it can make that box take clicks.
+  useEffect(() => {
+    const el = card.current;
+    const corner = el?.parentElement?.getBoundingClientRect();
+    // The card's box at full size: it grows from its parent's bottom-right corner.
+    const rect =
+      shown && el && corner
+        ? [corner.right - el.offsetWidth, corner.bottom - el.offsetHeight, corner.right, corner.bottom]
+        : null;
+    void invoke("set_card_rect", { rect });
+  }, [shown, track]);
+
+  // The countdown. A new track starts it again.
+  useEffect(() => {
+    if (!shown) return;
+    let remain = HOLD;
+    let last = 0;
+    let frame = requestAnimationFrame(function tick(now) {
+      if (last && !hovering.current) remain -= now - last;
+      last = now;
+      if (bar.current) bar.current.style.transform = `scaleX(${Math.max(0, remain / HOLD)})`;
+      if (remain <= 0) setShown(false);
+      else frame = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [shown, track]);
+
+  async function toggle() {
+    if (!track) return;
+    setFavourite(await invoke<boolean>("toggle_favourite", { key: track.key }));
+    setPop(true);
+    setTimeout(() => setPop(false), 160);
+  }
+
+  return (
+    <>
+      <div
+        className={`dot${shown || state === "paused" ? " hide" : ""}`}
+        data-s={state}
+        role="img"
+        aria-label={LABELS[state]}
+      />
+      {/* The whole card is the heart's click target (DESIGN.md §3.2). */}
+      <div
+        className={`card${shown ? " show" : ""}${hover ? " hover" : ""}`}
+        ref={card}
+        aria-live="polite"
+        onClick={toggle}
+      >
+        <div className="text">
+          <div className="t">{track?.title}</div>
+          <div className="a">{track?.artist}</div>
+        </div>
+        <button
+          className={`heart${pop ? " pop" : ""}`}
+          aria-pressed={favourite}
+          aria-label={favourite ? "Remove from Favourites" : "Add to Favourites"}
+        >
+          <svg viewBox="0 0 24 24">
+            <path d="M12 20.5s-7.3-4.5-9.3-8.9C1.3 8.4 3.2 4.6 6.9 4.6c2.1 0 3.6 1.1 5.1 2.9 1.5-1.8 3-2.9 5.1-2.9 3.7 0 5.6 3.8 4.2 7-2 4.4-9.3 8.9-9.3 8.9z" />
+          </svg>
+        </button>
+        <div className="bar">
+          <i ref={bar} />
+        </div>
+      </div>
+    </>
+  );
 }
