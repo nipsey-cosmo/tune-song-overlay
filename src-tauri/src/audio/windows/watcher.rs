@@ -11,8 +11,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 
 use super::process_loopback::Stream;
+use super::sessions;
 use crate::audio::mixer::{mix, History};
-use crate::audio::SAMPLE_RATE;
+use crate::audio::{Selection, SAMPLE_RATE};
 
 /// Mixer tick.
 const TICK: Duration = Duration::from_millis(50);
@@ -20,7 +21,7 @@ const TICK: Duration = Duration::from_millis(50);
 /// 2 s is cheap; an app that starts plays at most 2 s before capture picks it up.
 const SCAN: Duration = Duration::from_secs(2);
 
-pub fn run(apps: Vec<String>, history: Arc<History>, stop: Arc<AtomicBool>) {
+pub fn run(apps: Selection, history: Arc<History>, stop: Arc<AtomicBool>) {
     let mut streams: Vec<Stream> = Vec::new();
     let mut out = Vec::with_capacity(SAMPLE_RATE as usize);
     let start = Instant::now();
@@ -47,7 +48,7 @@ pub fn run(apps: Vec<String>, history: Arc<History>, stop: Arc<AtomicBool>) {
     // Dropping `streams` stops and joins every capture thread.
 }
 
-fn rescan(apps: &[String], streams: &mut Vec<Stream>) {
+fn rescan(apps: &Selection, streams: &mut Vec<Stream>) {
     let procs = match processes() {
         Ok(p) => p,
         Err(e) => {
@@ -55,7 +56,21 @@ fn rescan(apps: &[String], streams: &mut Vec<Stream>) {
             return;
         }
     };
-    let roots = roots(&procs, apps);
+    let roots = match apps {
+        Selection::Only(apps) => roots(&procs, apps),
+        // ponytail: lists the audio sessions each 2 s. IAudioSessionNotification gives
+        // events, if this ever shows up in a profile.
+        Selection::Except(excluded) => match sessions::pids() {
+            Ok(sessions) => {
+                let pids: Vec<u32> = sessions.iter().map(|s| s.0).collect();
+                except_roots(&procs, &pids, excluded)
+            }
+            Err(e) => {
+                eprintln!("capture: session list failed: {e}");
+                return;
+            }
+        },
+    };
     streams.retain(|s| {
         let keep = !s.finished() && roots.iter().any(|r| r.pid == s.pid);
         if !keep {
@@ -121,6 +136,52 @@ pub fn roots<'a>(procs: &'a [Proc], apps: &[String]) -> Vec<&'a Proc> {
         .collect()
 }
 
+/// More levels than a real process tree has. It also ends a loop of reused process IDs.
+const DEPTH: usize = 32;
+
+/// The processes above `p`, nearest first.
+fn ancestors<'a>(procs: &'a [Proc], p: &'a Proc) -> impl Iterator<Item = &'a Proc> {
+    std::iter::successors(Some(p), |c| {
+        procs.iter().find(|q| q.pid == c.parent && q.pid != c.pid)
+    })
+    .skip(1)
+    .take(DEPTH)
+}
+
+/// What to capture in "All apps except": the top process of each app that has an audio
+/// session (`sessions` are process IDs), with no excluded app in reach. A stream takes a
+/// whole process tree and one stream can leave out only one tree, so Tune never uses the
+/// exclude mode here. It leaves out:
+/// - a session below an excluded app, with any name (the new Teams plays its sound from a
+///   WebView2 child process). A browser that an excluded app started is left out too,
+///   until the browser starts again. That is the safe side;
+/// - a tree with an excluded app in it;
+/// - a tree with a different capture target in it (Explorer, above most apps), so no app
+///   is in two streams.
+pub fn except_roots<'a>(procs: &'a [Proc], sessions: &[u32], excluded: &[String]) -> Vec<&'a Proc> {
+    let is_excluded = |p: &Proc| excluded.contains(&p.exe);
+    let mut tops: Vec<&Proc> = Vec::new();
+    for p in procs.iter().filter(|p| sessions.contains(&p.pid)) {
+        if is_excluded(p) || ancestors(procs, p).any(is_excluded) {
+            continue;
+        }
+        let top = ancestors(procs, p)
+            .take_while(|a| a.exe == p.exe)
+            .last()
+            .unwrap_or(p);
+        if !tops.iter().any(|t| t.pid == top.pid) {
+            tops.push(top);
+        }
+    }
+    let unsafe_tree = |top: &Proc| {
+        procs.iter().any(|q| {
+            (is_excluded(q) || tops.iter().any(|t| t.pid == q.pid))
+                && ancestors(procs, q).any(|a| a.pid == top.pid)
+        })
+    };
+    tops.iter().copied().filter(|t| !unsafe_tree(t)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +209,48 @@ mod tests {
         let apps = ["chrome.exe".to_string(), "vlc.exe".to_string()];
         let pids: Vec<u32> = roots(&procs, &apps).iter().map(|p| p.pid).collect();
         assert_eq!(pids, [10, 20, 21]);
+    }
+
+    fn except(procs: &[Proc], sessions: &[u32], excluded: &[&str]) -> Vec<u32> {
+        let excluded: Vec<String> = excluded.iter().map(|s| s.to_string()).collect();
+        let roots = except_roots(procs, sessions, &excluded);
+        roots.iter().map(|p| p.pid).collect()
+    }
+
+    #[test]
+    fn except_takes_each_app_with_a_session_and_never_an_excluded_one() {
+        let procs = [
+            proc(1, 0, "explorer.exe"),
+            proc(10, 1, "chrome.exe"),
+            proc(11, 10, "chrome.exe"), // plays the audio
+            proc(20, 1, "vlc.exe"),     // no audio session: no stream
+            proc(30, 1, "discord.exe"),
+            proc(31, 30, "discord.exe"),
+            proc(40, 1, "ms-teams.exe"),
+            proc(41, 40, "msedgewebview2.exe"), // Teams' audio, with a different name
+            proc(50, 1, "spotify.exe"),
+        ];
+        let excluded = ["discord.exe", "ms-teams.exe"];
+        assert_eq!(except(&procs, &[11, 31, 41, 50], &excluded), [10, 50]);
+        // With nothing excluded, the call apps are apps like any other.
+        assert_eq!(except(&procs, &[11, 31, 41, 50], &[]), [10, 30, 41, 50]);
+    }
+
+    #[test]
+    fn except_leaves_out_a_tree_that_holds_an_excluded_app_or_a_different_target() {
+        let procs = [
+            proc(1, 0, "explorer.exe"), // has a session, and all the apps are below it
+            proc(10, 1, "chrome.exe"),
+            proc(30, 1, "discord.exe"),
+            proc(60, 1, "launcher.exe"), // has a session, and it started Zoom
+            proc(61, 60, "zoom.exe"),
+        ];
+        let excluded = ["discord.exe", "zoom.exe"];
+        assert_eq!(except(&procs, &[1, 10, 60], &excluded), [10]);
+        // Explorer alone holds Discord, so it stays out.
+        assert_eq!(except(&procs, &[1], &excluded), [] as [u32; 0]);
+        // No excluded app runs: Explorer still loses to the app below it.
+        assert_eq!(except(&procs[..2], &[1, 10], &excluded), [10]);
     }
 
     #[test]

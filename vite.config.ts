@@ -8,7 +8,7 @@ export default defineConfig({
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] } },
   build: {
     target: "chrome120", // WebView2 is evergreen Chromium
-    // One HTML entry per window. The app window (app.html) joins in M5.
-    rollupOptions: { input: { overlay: "overlay.html" } },
+    // One HTML entry per window.
+    rollupOptions: { input: { overlay: "overlay.html", app: "app.html" } },
   },
 });

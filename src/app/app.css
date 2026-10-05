@@ -1,0 +1,555 @@
+/* Tokens and styles follow the "App window" part of docs/mockup.html. The native window
+   gives the title bar and the frame. The Settings tab is not in the mockup. */
+:root {
+  color-scheme: dark;
+  --panel: #14161c;
+  --panel-2: #1b1e26;
+  --panel-3: #232733;
+  --ink: #eceef2;
+  --muted: #8c93a1;
+  --rule: #272b35;
+  --accent: #ff6a5f;
+  --accent-soft: rgba(255, 106, 95, 0.14);
+  --ok: #5bc08a;
+  --warn: #e3a44a;
+  --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--panel);
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: 15px;
+  line-height: 1.5;
+}
+#root {
+  display: flex;
+  flex-direction: column;
+}
+main {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 0 10px;
+}
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- Tabs ---------- */
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 10px 12px 0;
+  border-bottom: 1px solid var(--rule);
+  overflow: auto hidden;
+}
+.tab {
+  background: none;
+  border: 0;
+  padding: 9px 12px 12px;
+  font-size: 14px;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+/* The mockup's line is a border with a negative margin. That gives the strip a scrollbar. */
+.tab[aria-selected="true"] {
+  color: var(--ink);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.count {
+  font-size: 11.5px;
+  background: var(--panel-3);
+  color: var(--muted);
+  border-radius: 99px;
+  padding: 0 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Search and sort ---------- */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: center;
+  padding: 12px 16px 4px;
+}
+.search {
+  flex: 1 1 260px;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.search svg {
+  position: absolute;
+  left: 10px;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.search input {
+  width: 100%;
+  background: var(--panel-2);
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  padding: 8px 10px 8px 34px;
+  font-size: 14px;
+}
+.search input::placeholder {
+  color: var(--muted);
+}
+.search input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+.sort {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+select {
+  background: var(--panel-2);
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  padding: 7px 10px;
+  color: var(--ink);
+  font-size: 14px;
+  cursor: pointer;
+}
+mark {
+  background: rgba(255, 106, 95, 0.28);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+/* ---------- Song rows ---------- */
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 16px 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto auto;
+  gap: 14px;
+  align-items: center;
+  padding: 9px 16px;
+  border-top: 1px solid var(--rule);
+}
+.row:first-child {
+  border-top: 0;
+}
+.row:hover {
+  background: var(--panel-2);
+}
+.art {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  position: relative;
+  overflow: hidden;
+}
+/* A record, for a song with no cover. */
+.art:not(.cover)::after {
+  content: "";
+  position: absolute;
+  inset: 22%;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, rgba(0, 0, 0, 0.55) 0 14%, transparent 15% 100%),
+    repeating-radial-gradient(circle, rgba(0, 0, 0, 0.18) 0 2px, rgba(0, 0, 0, 0.05) 2px 4px);
+}
+.art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.text {
+  min-width: 0;
+}
+.row .t {
+  font-weight: 600;
+  font-size: 14.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.row .sub {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pill {
+  display: inline-block;
+  font-size: 11px;
+  padding: 0 7px;
+  border-radius: 99px;
+  background: var(--panel-3);
+  color: var(--muted);
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+.links {
+  display: flex;
+  gap: 10px;
+  margin-top: 2px;
+}
+.links button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.links button:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.when {
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.when .wl {
+  display: block;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.8;
+}
+.when b {
+  display: block;
+  color: var(--ink);
+  font-weight: 500;
+  font-size: 13px;
+}
+.when .found {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ink);
+  opacity: 0.8;
+}
+.heart {
+  background: none;
+  border: 0;
+  padding: 0.35em;
+  border-radius: 50%;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 13px;
+  transition:
+    color 0.15s,
+    background 0.15s;
+}
+.heart:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.heart svg {
+  width: 1.5em;
+  height: 1.5em;
+  display: block;
+}
+.heart svg path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+.heart[aria-pressed="true"] {
+  color: var(--accent);
+}
+.heart[aria-pressed="true"] svg path {
+  fill: currentColor;
+}
+.confirm {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--panel-2);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+.confirm .btns {
+  display: flex;
+  gap: 8px;
+}
+.btn {
+  border: 1px solid var(--rule);
+  background: var(--panel-3);
+  border-radius: 6px;
+  padding: 5px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.btn.danger {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #1a0b0a;
+  font-weight: 600;
+}
+.empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+@keyframes flash {
+  from {
+    background: var(--accent-soft);
+  }
+  to {
+    background: transparent;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .row.new {
+    animation: flash 1.4s ease-out;
+  }
+}
+
+/* ---------- Apps ---------- */
+.apps {
+  padding: 8px 16px 8px;
+  display: grid;
+  gap: 14px;
+}
+.modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mode {
+  flex: 1 1 220px;
+  text-align: left;
+  background: var(--panel-2);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.mode b {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+.mode span {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.mode[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.applist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.app {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--rule);
+  font-size: 14px;
+}
+.app:first-child {
+  border-top: 0;
+}
+.app label {
+  flex: 1;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+  cursor: pointer;
+}
+.app input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  flex: none;
+}
+.ico {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  flex: none;
+}
+.exe {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+.live {
+  font-size: 11.5px;
+  color: var(--ok);
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  white-space: nowrap;
+}
+.live::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.callflag {
+  font-size: 11.5px;
+  color: var(--warn);
+  white-space: nowrap;
+}
+.hint {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0;
+}
+kbd {
+  font-family: var(--ui);
+  font-size: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--rule);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+/* ---------- Settings ---------- */
+.settings {
+  padding: 2px 16px;
+}
+.field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  padding: 14px 0;
+  border-top: 1px solid var(--rule);
+  font-size: 14px;
+}
+.field:first-child {
+  border-top: 0;
+}
+.field > span:first-child {
+  flex: 1 1 220px;
+  font-weight: 600;
+}
+.field small {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.field input[type="range"] {
+  width: 180px;
+  accent-color: var(--accent);
+}
+.field output {
+  width: 3.5em;
+  text-align: right;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.hotkeys {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+@media (max-width: 560px) {
+  .row {
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+  .art {
+    width: 40px;
+    height: 40px;
+  }
+  .when {
+    grid-column: 2 / 3;
+    grid-row: 2;
+    text-align: left;
+  }
+  .when b {
+    display: inline;
+    margin-right: 6px;
+  }
+  .when .wl {
+    display: none;
+  }
+  .when .found {
+    display: inline;
+    margin-left: 8px;
+  }
+  .row .heart {
+    grid-row: 1 / 3;
+    grid-column: 3;
+  }
+}

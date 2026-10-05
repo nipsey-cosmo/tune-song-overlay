@@ -17,6 +17,26 @@ use crate::audio::AppInfo;
 pub fn list_apps() -> Result<Vec<AppInfo>> {
     let names: HashMap<u32, String> = processes()?.into_iter().map(|p| (p.pid, p.exe)).collect();
     let mut apps: Vec<AppInfo> = Vec::new();
+    for (pid, playing) in pids()? {
+        let Some(exe) = names.get(&pid) else {
+            continue;
+        };
+        match apps.iter_mut().find(|a| &a.exe == exe) {
+            Some(app) => app.playing |= playing,
+            None => apps.push(AppInfo {
+                exe: exe.clone(),
+                playing,
+            }),
+        }
+    }
+    apps.sort_by(|a, b| a.exe.cmp(&b.exe));
+    Ok(apps)
+}
+
+/// Each process that has an audio session, and whether the session plays now. A process
+/// with two sessions is in the list twice.
+pub fn pids() -> Result<Vec<(u32, bool)>> {
+    let mut pids = Vec::new();
     // SAFETY: COM calls with objects created here.
     unsafe {
         // Fails harmlessly if this thread is already in another apartment (e.g. the UI thread).
@@ -33,20 +53,11 @@ pub fn list_apps() -> Result<Vec<AppInfo>> {
                     continue;
                 };
                 // pid 0 is the system sounds session.
-                let Some(exe) = names.get(&pid).filter(|_| pid != 0) else {
-                    continue;
-                };
-                let playing = session.GetState()? == AudioSessionStateActive;
-                match apps.iter_mut().find(|a| &a.exe == exe) {
-                    Some(app) => app.playing |= playing,
-                    None => apps.push(AppInfo {
-                        exe: exe.clone(),
-                        playing,
-                    }),
+                if pid != 0 {
+                    pids.push((pid, session.GetState()? == AudioSessionStateActive));
                 }
             }
         }
     }
-    apps.sort_by(|a, b| a.exe.cmp(&b.exe));
-    Ok(apps)
+    Ok(pids)
 }

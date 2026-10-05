@@ -10,7 +10,8 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+# protocol-asset lets the app window show the cached cover art files (M5).
+tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-global-shortcut = "2.3.2"
 anyhow = "1"
 ringbuf = "0.5.2"
@@ -29,6 +30,7 @@ windows = { version = "0.61", features = [
   "Win32_System_Threading",
   "Win32_System_Variant",
   "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
 # Needed by windows' #[implement] macro (COM completion handler).
@@ -37,6 +39,8 @@ windows-core = "0.61"
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json"] }
 # FFT for the Shazam signature.
 rustfft = "6.4.1"
+# Tauri already compiles serde too. The settings file and the command replies use it (M5).
+serde = { version = "1", features = ["derive"] }
 # Tauri already compiles the next four; the Shazam signature and request use them.
 serde_json = "1.0.151"
 uuid = { version = "1.27.0", features = ["v4"] }

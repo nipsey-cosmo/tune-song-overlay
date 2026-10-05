@@ -1,0 +1,142 @@
+//! User settings, as JSON in `%APPDATA%\Tune\settings.json` (DESIGN.md §3.6).
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::audio::{Selection, CALL_APPS, DEFAULT_APPS};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Only,
+    Except,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    BottomRight,
+    BottomLeft,
+    TopRight,
+    TopLeft,
+}
+
+/// A missing field gets its default, so an older file still loads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub mode: Mode,
+    /// Ticked in "Only these apps". Lowercase executable names.
+    pub only: Vec<String>,
+    /// Ticked in "All apps except".
+    pub except: Vec<String>,
+    /// 0.2 to 0.8. Music plays when the classifier's mean score is `1 - sensitivity` or more.
+    pub sensitivity: f32,
+    /// How long the song card stays.
+    pub card_secs: u32,
+    pub corner: Corner,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Only,
+            only: DEFAULT_APPS.map(String::from).to_vec(),
+            except: CALL_APPS.map(String::from).to_vec(),
+            sensitivity: 0.5,
+            card_secs: 6,
+            corner: Corner::BottomRight,
+        }
+    }
+}
+
+impl Settings {
+    /// The defaults if there is no file, or if the file is not valid.
+    pub fn load(path: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        match serde_json::from_str::<Self>(&text) {
+            Ok(settings) => settings.checked(),
+            Err(e) => {
+                eprintln!(
+                    "settings: {} is not valid, so Tune uses the defaults: {e}",
+                    path.display()
+                );
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        Ok(std::fs::write(path, serde_json::to_string_pretty(self)?)?)
+    }
+
+    /// Brings each value into its range. The values come from a file or from the webview.
+    pub fn checked(mut self) -> Self {
+        let exes = |list: &mut Vec<String>| {
+            for exe in list.iter_mut() {
+                *exe = exe.trim().to_lowercase();
+            }
+            list.retain(|exe| !exe.is_empty());
+            list.sort();
+            list.dedup();
+            list.truncate(200);
+        };
+        exes(&mut self.only);
+        exes(&mut self.except);
+        self.sensitivity = if self.sensitivity.is_finite() {
+            self.sensitivity.clamp(0.2, 0.8)
+        } else {
+            0.5
+        };
+        self.card_secs = self.card_secs.clamp(2, 30);
+        self
+    }
+
+    pub fn selection(&self) -> Selection {
+        match self.mode {
+            Mode::Only => Selection::Only(self.only.clone()),
+            Mode::Except => Selection::Except(self.except.clone()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_out_of_range_come_back_into_range() {
+        let s: Settings = serde_json::from_str(
+            r#"{ "mode": "except", "except": [" Discord.EXE ", "", "discord.exe"],
+                 "sensitivity": 7, "card_secs": 0, "corner": "top-left" }"#,
+        )
+        .unwrap();
+        let s = s.checked();
+        assert_eq!(s.selection(), Selection::Except(vec!["discord.exe".into()]));
+        assert_eq!(
+            (s.sensitivity, s.card_secs, s.corner),
+            (0.8, 2, Corner::TopLeft)
+        );
+        // A field that the file doesn't have keeps its default.
+        assert_eq!(s.only, Settings::default().only);
+        // The defaults are in range and in order already.
+        assert_eq!(Settings::default().checked(), Settings::default());
+    }
+
+    #[test]
+    fn a_saved_file_loads_again_and_a_bad_file_gives_the_defaults() {
+        let path = std::env::temp_dir().join(format!("tune-test-{}.json", std::process::id()));
+        let saved = Settings {
+            card_secs: 9,
+            ..Settings::default()
+        };
+        saved.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), saved);
+        std::fs::write(&path, r#"{ "corner": "middle" }"#).unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        std::fs::remove_file(&path).unwrap();
+    }
+}
