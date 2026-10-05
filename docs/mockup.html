@@ -127,8 +127,20 @@ mark{background:rgba(255,106,95,.28);color:inherit;border-radius:2px;padding:0 1
 .list{list-style:none;margin:0;padding:0}
 .row{display:grid;grid-template-columns:44px minmax(0,1fr) auto auto;gap:14px;align-items:center;padding:9px 16px;border-top:1px solid var(--rule)}
 .row:first-child{border-top:0}
-.row:hover{background:var(--panel-2)}
+.row:hover,.row.playing{background:var(--panel-2)}
 .row .art{width:44px;height:44px;font-size:13px}
+/* The clip control (M5.5). A song with no clip has .slot, so the hearts stay in line. */
+.acts{display:flex;align-items:center;gap:2px}
+.play,.slot{width:30px;height:30px}
+.play{position:relative;display:grid;place-items:center;background:none;border:0;padding:0;border-radius:50%;cursor:pointer;color:var(--muted);transition:color .15s,background .15s}
+.play:hover{background:rgba(255,255,255,.08);color:#fff}
+.play[aria-pressed="true"]{color:var(--accent)}
+.play .glyph{width:13px;height:13px;fill:currentColor;display:block}
+.ring{position:absolute;inset:1px;width:28px;height:28px;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:2}
+.ring .track{stroke:rgba(255,255,255,.26)}
+.ring .bar{stroke:var(--accent);stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:1;animation:clip 30s linear forwards}
+@keyframes clip{to{stroke-dashoffset:0}}
 .row .t{font-weight:600;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row .sub{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row .when{text-align:right;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -174,7 +186,7 @@ mark{background:rgba(255,106,95,.28);color:inherit;border-radius:2px;padding:0 1
   .row .when b{display:inline;margin-right:6px}
   .row .when .wl{display:none}
   .row .when .found{display:inline;margin-left:8px}
-  .row .heart{grid-row:1/3;grid-column:3}
+  .row .acts{grid-row:1/3;grid-column:3}
 }
 footer{font-size:12.5px;color:var(--muted)}
 </style>
@@ -333,14 +345,24 @@ footer{font-size:12.5px;color:var(--muted)}
     const q = esc(query).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return e.replace(new RegExp(q, "ig"), m => `<mark>${m}</mark>`);
   };
+  // The clip control (M5.5). No sound in this mockup: the ring runs for 30 s. One song has no clip.
+  const playSVG = '<svg class="glyph" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.2v11.6a.6.6 0 0 0 .92.5l9-5.8a.6.6 0 0 0 0-1L4.92 1.7a.6.6 0 0 0-.92.5z"/></svg>';
+  const stopSVG = '<svg class="glyph" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.6"/></svg><svg class="ring" viewBox="0 0 28 28" aria-hidden="true"><circle class="track" cx="14" cy="14" r="12"/><circle class="bar" cx="14" cy="14" r="12" pathLength="1"/></svg>';
+  const NO_CLIP = keyOf(SONGS[6]);
+  let playingKey = null;
+  function playHTML(k, s){
+    if (k === NO_CLIP) return '<span class="slot"></span>';
+    const on = k === playingKey;
+    return `<button class="play" data-play="${esc(k)}" aria-pressed="${on}" aria-label="${on ? "Stop the clip" : "Play a clip of " + esc(s.title)}">${on ? stopSVG : playSVG}</button>`;
+  }
   function rowHTML(k){
     const s = byKey[k], v = songs.get(k), [day, time] = fmt(sortBy === "first" ? v.first : v.t);
-    return `<li class="row${k === newKey ? " new" : ""}" data-k="${esc(k)}">
+    return `<li class="row${k === newKey ? " new" : ""}${k === playingKey ? " playing" : ""}" data-k="${esc(k)}">
       <div class="art" style="${artStyle(s)}"></div>
       <div style="min-width:0"><div class="t">${hl(s.title)}</div>
         <div class="sub">${hl(s.artist)} · ${hl(s.album)}<span class="pill">${hl(v.src)}</span></div>${links(s)}</div>
       <div class="when"><span class="wl">${sortBy === "first" ? "First found" : "Last found"}</span><b>${day}</b>${time}<span class="found">Found ×${v.n}</span></div>
-      <button class="heart" data-heart="${esc(k)}" aria-pressed="${v.fav}" aria-label="${v.fav?"Remove from":"Add to"} Favourites">${heartSVG}</button>
+      <div class="acts">${playHTML(k, s)}<button class="heart" data-heart="${esc(k)}" aria-pressed="${v.fav}" aria-label="${v.fav?"Remove from":"Add to"} Favourites">${heartSVG}</button></div>
     </li>`;
   }
 
@@ -491,6 +513,13 @@ footer{font-size:12.5px;color:var(--muted)}
   document.querySelector(".win").addEventListener("click", e => {
     const hb = e.target.closest("[data-heart]");
     if (hb) setFav(hb.dataset.heart, !isFav(hb.dataset.heart));
+    // One clip at a time. A click on the clip that plays stops it.
+    const pb = e.target.closest("[data-play]");
+    if (pb){ playingKey = playingKey === pb.dataset.play ? null : pb.dataset.play; render(); }
+  });
+  // The end of the clip puts the control back.
+  document.querySelector(".win").addEventListener("animationend", e => {
+    if (e.animationName === "clip"){ playingKey = null; render(); }
   });
 
   // ---------- Search + sort ----------

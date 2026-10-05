@@ -1,7 +1,5 @@
 //! Lists apps that have audio sessions, for the app picker (DESIGN.md §3.5).
 
-use std::collections::HashMap;
-
 use windows::core::{Interface, Result};
 use windows::Win32::Media::Audio::{
     eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
@@ -11,20 +9,25 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 
-use super::watcher::processes;
+use super::watcher::{processes, within};
 use crate::audio::AppInfo;
 
 pub fn list_apps() -> Result<Vec<AppInfo>> {
-    let names: HashMap<u32, String> = processes()?.into_iter().map(|p| (p.pid, p.exe)).collect();
+    let procs = processes()?;
+    let own = std::process::id();
     let mut apps: Vec<AppInfo> = Vec::new();
     for (pid, playing) in pids()? {
-        let Some(exe) = names.get(&pid) else {
+        // Tune's own WebView2 plays the song clips (M5.5). It is not an app to pick.
+        let Some(p) = procs
+            .iter()
+            .find(|p| p.pid == pid && !within(&procs, p, own))
+        else {
             continue;
         };
-        match apps.iter_mut().find(|a| &a.exe == exe) {
+        match apps.iter_mut().find(|a| a.exe == p.exe) {
             Some(app) => app.playing |= playing,
             None => apps.push(AppInfo {
-                exe: exe.clone(),
+                exe: p.exe.clone(),
                 playing,
             }),
         }

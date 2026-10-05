@@ -11,6 +11,8 @@ pub struct Track {
     pub artist: String,
     pub album: Option<String>,
     pub art_url: Option<String>,
+    /// Apple's free clip of the song. The app window plays it (M5.5).
+    pub preview_url: Option<String>,
 }
 
 /// Identifies a song from a fingerprint made on this machine. An implementation must

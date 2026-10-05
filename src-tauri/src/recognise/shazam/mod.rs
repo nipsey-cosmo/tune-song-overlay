@@ -27,6 +27,10 @@ const USER_AGENTS: [&str; 5] = [
     "Dalvik/2.1.0 (Linux; U; Android 5.0; SM-G900F Build/LRX21T)",
 ];
 
+/// Apple's host for the free song clips. The app window's content security policy
+/// (`media-src` in `tauri.conf.json`) names the same host.
+const PREVIEW_HOST: &str = "https://audio-ssl.itunes.apple.com/";
+
 #[derive(Clone)]
 pub struct Shazam {
     http: reqwest::Client,
@@ -104,12 +108,22 @@ fn parse_track(json: &Value) -> Option<Track> {
         .flat_map(|section| section["metadata"].as_array().into_iter().flatten())
         .find(|item| item["title"] == "Album")
         .and_then(|item| text(&item["text"]));
+    // The clip of the exact track that Shazam found. The reply is network data and the app
+    // window plays this URL, so a URL on a different host is dropped.
+    let preview_url = track["hub"]["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|action| action["type"] == "uri")
+        .and_then(|action| text(&action["uri"]))
+        .filter(|uri| uri.starts_with(PREVIEW_HOST));
     Some(Track {
         key: text(&track["key"])?,
         title: text(&track["title"])?,
         artist: text(&track["subtitle"])?,
         album,
         art_url: text(&track["images"]["coverart"]),
+        preview_url,
     })
 }
 
@@ -126,6 +140,11 @@ mod tests {
                 "title": "Sneaky Snitch",
                 "subtitle": "Kevin MacLeod",
                 "images": { "coverart": "https://example.com/art.jpg" },
+                "hub": { "type": "APPLEMUSIC", "actions": [
+                    { "id": "1720840053", "name": "apple", "type": "applemusicplay" },
+                    { "name": "apple", "type": "uri",
+                      "uri": "https://audio-ssl.itunes.apple.com/itunes-assets/clip.m4a" },
+                ]},
                 "sections": [
                     { "type": "SONG", "metadata": [
                         { "title": "Album", "text": "Scoring - Comedy" },
@@ -143,6 +162,9 @@ mod tests {
                 artist: "Kevin MacLeod".into(),
                 album: Some("Scoring - Comedy".into()),
                 art_url: Some("https://example.com/art.jpg".into()),
+                preview_url: Some(
+                    "https://audio-ssl.itunes.apple.com/itunes-assets/clip.m4a".into()
+                ),
             })
         );
     }
@@ -152,6 +174,27 @@ mod tests {
         let json = json!({ "track": { "key": "1", "title": "T", "subtitle": "A" } });
         let track = parse_track(&json).unwrap();
         assert_eq!((track.album, track.art_url), (None, None));
+        assert_eq!(track.preview_url, None);
+    }
+
+    #[test]
+    fn a_clip_must_be_a_uri_action_on_apples_host() {
+        let clip = |actions: Value| {
+            let hub = json!({ "actions": actions });
+            let json =
+                json!({ "track": { "key": "1", "title": "T", "subtitle": "A", "hub": hub } });
+            parse_track(&json).unwrap().preview_url
+        };
+        // A track with no Apple Music entry has no `uri` action.
+        assert_eq!(clip(json!([{ "type": "applemusicplay", "id": "1" }])), None);
+        // The host is a prefix check with the `/`, so a longer host name doesn't pass.
+        for uri in [
+            "https://example.com/clip.m4a",
+            "http://audio-ssl.itunes.apple.com/clip.m4a",
+            "https://audio-ssl.itunes.apple.com.example.com/clip.m4a",
+        ] {
+            assert_eq!(clip(json!([{ "type": "uri", "uri": uri }])), None, "{uri}");
+        }
     }
 
     #[test]
