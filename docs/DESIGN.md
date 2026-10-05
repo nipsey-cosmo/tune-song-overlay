@@ -1,6 +1,6 @@
 # Tune: design doc
 
-**Draft v0.8 · Windows only · Status: design, pre-M0**
+**Draft v0.9 · Windows only · Status: design, pre-M0**
 
 | | |
 |---|---|
@@ -78,6 +78,7 @@ Accent colour: `#FF6A5F`. Overlay font: Segoe UI Variable. All motion respects `
 - Clicking must **not** take focus from the video (`WS_EX_NOACTIVATE`), so the player stays fullscreen.
 - Only the card is clickable, and only while visible. The indicator and the rest of the overlay stay click-through.
 - Hotkey `Ctrl+Alt+H` hearts or un-hearts the most recent match. Songs can also be hearted later from History.
+- **Decision (M5): `Ctrl+Alt+H` shows the card of that song again**, with the new heart. With no card, the user can't see what the hotkey did. "The most recent match" is the last song that got a card in this run of Tune, so the hotkey does nothing between a start and the first song.
 
 ### 3.3 When a song is found again
 
@@ -85,18 +86,20 @@ Accent colour: `#FF6A5F`. Overlay font: Segoe UI Variable. All motion respects `
 - **Found again later:** the card shows as normal (heart pre-filled if it's a favourite). The existing row is updated: `last_found_at = now` (it moves to the top), `last_source_app` updates, and `times_found += 1`.
 - **Decision (M3): a manual identify (`Ctrl+Alt+I`, tray) always shows the card**, also inside the 10 minutes. The count rule stays: the same song again in less than 10 minutes doesn't change its row.
 - The **Found ×N** count appears only in the app window, never on the overlay card.
-- Nothing is ever deleted automatically. The user can remove a song manually (right-click → Remove).
+- Nothing is ever deleted automatically. The user can remove a song manually: a right-click on its row (or the context-menu key) shows "Remove … from your history?" with Cancel and Remove.
 
 ### 3.4 App window
 
-Tabs: **History**, **Favourites**, **Apps**.
+Tabs: **History**, **Favourites**, **Apps**, **Settings**.
+
+**Decision (M5):** the window starts hidden. The tray's History, Favourites and Settings items show it on that tab, and a close hides it. **Settings is a fourth tab**: the mockup has no settings screen.
 
 - **History:** every song ever found, one row per song. **Favourites:** songs with a heart. Both lists use the same row design.
 - **Row:** cover art · title · artist · album · source-app pill · Spotify / YouTube search links · last found (day + time) · **Found ×N** · heart toggle.
 - **Search box** (above the lists; hidden on the Apps tab): matches title, artist, album or source app as you type, and highlights the matching text. Tab counts show matches out of the total, e.g. `3/48`.
 - **Sort menu:** Last found (default) · First found · Most found · Title A–Z · Artist A–Z. When sorting by First found, rows show the first found date instead. Search and sort apply to both tabs. The sort choice is remembered between launches.
 - Empty states: "No songs found yet." / "No favourites yet. Click ♡ on a song card to save it here." / "No songs match "…"."
-- Export to CSV. (Spotify playlist export is a later feature.)
+- Export to CSV: a button on the Settings tab. It writes all songs to `tune-songs.csv` in the Downloads folder and shows the file in Explorer. No save dialog, so no dialog plugin. (Spotify playlist export is a later feature.)
 
 ### 3.5 Apps tab: choosing what to listen to
 
@@ -107,16 +110,20 @@ Two modes:
 
 Apps are matched by executable name (e.g. `chrome.exe`). Show a "Playing now" marker for apps with an active audio session.
 
+**As built (M5).** The list is the apps with an audio session now, plus each app that is ticked in one of the two modes. It reloads each 2 s while the tab is open. A change starts capture again with the new apps. Ticked by default in "Only these apps": Chrome, Edge, Firefox, Brave, Opera, Vivaldi and VLC. A streaming app (Netflix, Prime Video, Disney+) shows in the list when it plays, and the user ticks it there: their executable names are not in the code. An app shows a short name from a small table, or its file name. A call app that plays shows "Playing now", not the mockup's "In a call": Tune can't know that a call is on.
+
 ### 3.6 Tray and settings
 
 - **Tray menu:** Pause / Resume · Identify now · History · Favourites · Settings · Quit. The tray icon mirrors the listening state.
 - **Settings:** card duration, corner position, sensitivity, hotkeys (`Ctrl+Alt+M` pause, `Ctrl+Alt+I` identify now, `Ctrl+Alt+H` heart last match), start with Windows.
+- **As built (M5):** card time (2 to 15 s), corner (four choices) and sensitivity (0.2 to 0.8; music plays when the mean score is `1 - sensitivity` or more, so the default 0.5 is M4's threshold). The tray's tooltip says the state ("Tune: listening"); there is one tray icon for all states.
+- **Decision (M5): the hotkeys are fixed.** The Settings tab lists them. Each hotkey registers on its own, so a hotkey that a different app owns does not stop the others. "Start with Windows" arrives in M6 with autostart.
 
 ---
 
 ## 4. Architecture
 
-All audio work happens in the Rust backend. The React frontend only displays results. It receives events from Rust (`state-changed`, `track-identified`, `card-hover`, `songs-changed`) and sends commands back (`pause`, `resume`, `set_apps`, `list_apps`, `identify_now`, `toggle_favourite`, `set_card_rect`, `list_songs`, `remove_song`…). The frontend uses `@tauri-apps/api` for both.
+All audio work happens in the Rust backend. The React frontend only displays results. It receives events from Rust (`state-changed`, `track-identified`, `card-hover`, `songs-changed`, `settings-changed`, `show-tab`) and sends commands back (`toggle_favourite`, `set_card_rect`, `list_songs`, `remove_song`, `export_csv`, `open_search`, `list_apps`, `get_settings`, `set_settings`). Pause and identify are in the tray and on hotkeys, not commands. The frontend uses `@tauri-apps/api` for both.
 
 ```mermaid
 flowchart LR
@@ -147,7 +154,8 @@ Threads: one capture thread per selected app, one DSP/classifier worker, and one
 ### 5.1 Audio capture: `audio/`
 
 - Use **process loopback**: `ActivateAudioInterfaceAsync` with `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK` and `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`. This captures an app and its child processes, which matters for browsers.
-- "Only these apps" mode: one stream per selected app, mixed together. "All apps except" mode: `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` for the excluded apps.
+- "Only these apps" mode: one stream per selected app, mixed together.
+- **Decision (M5): "All apps except" does not use `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`.** One exclude stream leaves out one process tree. With two excluded apps (Teams and Discord), each of the two streams has the other app in it, and the only way to remove both is the whole-system mix, which hard constraint 2 forbids. So this mode also uses include streams: one for the top process of each app that has an audio session and is not excluded (`except_roots` in `watcher.rs`, each 2 s). It leaves out a session below an excluded app with any name (the new Teams plays from a WebView2 child process), a tree that has an excluded app in it, and a tree that has a different target in it (Explorer). A browser that an excluded app started stays out until the browser starts again: the safe side.
 - Each stream targets the **root process** of a selected app: a process whose parent is not the same executable. The process tree mode then covers its children (browser audio plays from a child process).
 - The app picker enumerates audio sessions via `IAudioSessionManager2`, on render endpoints only.
 - Watch for selected apps starting and stopping, and (re)open streams accordingly. M1 polls the process list every 2 s.
@@ -181,7 +189,7 @@ Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A
 
 - A small `Recogniser` trait: it takes a fingerprint (never raw audio) and returns `Option<Track>` (title, artist, album, cover-art URL, links, track ID). There's only one implementation (Shazam). The trait just keeps Shazam-specific code isolated so it can be swapped later if needed.
 - **Shazam (no API key):** signature generation and request format adapted from [SongRec](https://github.com/marin-m/SongRec) (Rust, GPL-3.0). It's free and accurate, but it's an unofficial API and may occasionally break. Keep all Shazam-specific code inside `recognise/shazam/`, with a header comment crediting SongRec.
-- Spotify / YouTube links are plain search URLs. No API is needed. `Track` doesn't carry them: the app window builds them from title + artist (M5).
+- Spotify / YouTube links are plain search URLs. No API is needed. `Track` doesn't carry them: the app window sends the site and "artist title" to `open_search`, and Rust makes the URL and opens it with `ShellExecuteW` (M5). So the webview can open these two sites and nothing else, and there is no opener plugin.
 - **Decision (M2): the trait has two steps.** `fingerprint(samples)` runs on the machine and returns `None` for silence, so silence never makes a request. `recognise(&fingerprint)` is the only step that uses the network, and it can't be given audio. It returns `Ok(None)` for "no match" and `Err` when Shazam can't be reached or rate-limits us.
 - **Signature (M2):** a port of SongRec's `algorithm.rs` and `signature_format.rs` (encode only), using `rustfft`. The Hanning window is computed instead of SongRec's 2,048-line table. Checked against SongRec's own test clip: 235 of the 255 peaks in a real Shazam signature of that clip match ours exactly, and Shazam identifies the clip from our signature.
 - The algorithm looks 46 FFT passes back, so the last 0.37 s of a clip adds no peaks. SongRec has the same limit.
@@ -203,6 +211,8 @@ Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A
 - **Decision (M3): make the window before `App::run`, not in a `setup` hook.** In `setup`, Tauri makes the window through a message and only logs a WebView2 failure: `build()` returns `Ok` and the first `hwnd()` fails with "the underlying handle is not available". Before `run`, `build()` returns the real error. All of the start code now runs there, so a start error shows a message box (a `setup` error is a panic).
 - **Start after a forced stop (M3):** a forced stop from a console (seen with Git Bash's `timeout`; `Stop-Process` doesn't cause it) can leave the old WebView2 browser process alive for about 50 s. In that time a new webview fails with `0x800700AA` ("The requested resource is in use"). `overlay::create` tries again each second for up to 90 s, then shows the error. Any other WebView2 error fails at once.
 - Debug builds only: `Ctrl+Alt+T` shows a test card with no Shazam request. It uses the real history, so it leaves one "Test card" row.
+- **Corner (M5):** the watcher puts the window in the corner from the settings, and the page gets `data-corner`, so the indicator sits in that corner and the card grows from it. `settings-changed` carries the settings; the overlay reads the corner and the card time.
+- **Close (M5):** there are two windows now, so a close of the overlay (`taskkill` sends one) no longer ends the app by itself. Capture must not run with no indicator (hard constraint 5), so a close of the overlay stops Tune.
 
 ### 5.6 Storage: `history.rs`
 
@@ -230,13 +240,16 @@ CREATE INDEX idx_songs_times ON songs(times_found);
 
 - **Found:** a single upsert: `INSERT … ON CONFLICT(track_key) DO UPDATE SET last_found_at = excluded.last_found_at, last_source_app = excluded.last_source_app, times_found = times_found + 1 WHERE excluded.last_found_at - songs.last_found_at >= 600000`. The `WHERE` is the 10-minute rule for the count (M3), so it also holds after a restart. The engine's own duplicate check (M4) decides if the card shows.
 - `last_source_app` is the first selected app that plays audio at the time of the query. The mixer adds the streams together, so two apps that play at the same time can't be told apart.
-- **List:** one command, `list_songs(tab, query, sort)`. Favourites adds `WHERE favourited_at IS NOT NULL`.
-- **Search:** `title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR last_source_app LIKE ?1` (case-insensitive), called ~150 ms after typing stops. Move to FTS5 only if needed.
+- **List (M5):** one command, `list_songs(query, sort)`, with no `tab`. It returns the songs that match, plus the count of all songs and of all favourites. The Favourites tab is the rows with a heart, so one call gives both lists and both tab counts (`3/48`).
+- **Search (M5):** `instr(lower(title), lower(?1)) OR …` on title, artist, album and `last_source_app`, called 150 ms after typing stops. `instr` has no wildcards, so `%` and `_` need no escape. As with `LIKE`, case only folds for ASCII letters. Move to FTS5 only if needed.
 - **Sort:** `last_found_at DESC` / `first_found_at DESC` / `times_found DESC, last_found_at DESC` / `title COLLATE NOCASE` / `artist COLLATE NOCASE, title COLLATE NOCASE`.
 - **Heart** sets `favourited_at`; un-heart clears it. `toggle_favourite(key)` returns the new state.
 - **Cover art** is cached on first find to `%APPDATA%\Tune\art\`. **Decision (M3):** M3 stores `art_url` only. The download and the cache arrive in M5, with the first screen that shows cover art.
+- **Cover art as built (M5):** after a find, Tune downloads `art_url` to `art\<track key>.jpg` and puts the path in `art_path`. At each start it does the same for each row that has a URL and no path (songs from before M5, or a download that failed). The request goes to the URL in Shazam's reply and carries no audio. Checks: `https` only, an `image/…` content type, 2 MB at most, and only letters and digits of the key in the file name. The app window shows the files through Tauri's asset protocol, which may read `art\` and nothing else. A song with no cover shows the mockup's coloured record.
+- **Remove** deletes the row and the cover file.
+- **CSV:** SQLite formats the times (`strftime`, local time). A field that starts with `=`, `+`, `-` or `@` gets a `'` in front, so a spreadsheet does not run a song name as a formula.
 - Use simple numbered migrations (`PRAGMA user_version`).
-- Settings: `tauri-plugin-store` (JSON).
+- **Decision (M5): settings are `%APPDATA%\Tune\settings.json` through `serde_json`, not `tauri-plugin-store`.** Rust reads each setting (apps, sensitivity, corner) and must act on each change, so the plugin saves no code and costs a crate and an npm package. A missing field gets its default, and a file that is not valid gives the defaults. The sort choice is in the webview's `localStorage`.
 
 ---
 
@@ -295,9 +308,9 @@ Expect roughly 40–60 recognition calls for a 2-hour film.
 | DSP | `ringbuf` (lock-free SPSC queues) |
 | Classifier | YAMNet ONNX via `ort` (ONNX Runtime, a static library that the build downloads) |
 | Recognition | SongRec-derived Shazam signature (`rustfft`, `crc32fast`, `base64`) + `reqwest` with Windows' own TLS (`native-tls`), `serde_json`, `uuid` |
-| Storage | `rusqlite` (bundled), `tauri-plugin-store` |
+| Storage | `rusqlite` (bundled); settings as JSON with `serde` + `serde_json` |
 | Frontend | React + TypeScript (strict) + Vite, `@tauri-apps/api` (events and commands) |
-| Tauri plugins | tray-icon, global-shortcut, autostart, single-instance, store |
+| Tauri plugins | tray-icon, global-shortcut; autostart and single-instance in M6. The `protocol-asset` feature shows the cover files (it adds the `http-range` crate). |
 | Packaging | NSIS installer via the Tauri bundler. Unsigned (SmartScreen warning is acceptable for an OSS project). |
 
 ### Costs
@@ -341,14 +354,16 @@ tune-song-overlay/
 │  │  │  ├─ mod.rs              # Recogniser trait, Track type
 │  │  │  └─ shazam/             # signature + client (credits SongRec)
 │  │  ├─ engine.rs              # when to ask Shazam, what is a new find
-│  │  ├─ history.rs             # SQLite
+│  │  ├─ history.rs             # SQLite: upsert, list, search, sort, CSV
+│  │  ├─ settings.rs            # settings.json
 │  │  └─ overlay.rs             # positioning, NOACTIVATE, click-through
-│  ├─ capabilities/overlay.json # the overlay may listen for events, nothing more
+│  ├─ capabilities/overlay.json # both windows may listen for events, nothing more
 │  ├─ models/                   # yamnet.onnx + yamnet-LICENSE.txt (Apache-2.0)
 │  └─ tauri.conf.json
+├─ overlay.html, app.html       # one page for each window
 └─ src/
    ├─ overlay/                  # indicator + card
-   └─ app/                      # History, Favourites, Apps, Settings
+   └─ app/                      # App (tabs, search, sort), SongList, Apps, Settings
 ```
 
 ---
@@ -377,6 +392,8 @@ Build **one milestone at a time**. Each ends with a manual check that the user r
 | Clicking the heart hits the video instead | Medium | If cursor polling is too slow, make the card region always clickable while visible. The hotkey covers the gap. |
 | Accuracy with music under dialogue | High | Prefer longer clips when the speech score is high; retry once with a fresh clip before backing off. |
 | Calls inside a selected browser | Medium | Capture is per app, so a Meet tab in Chrome would be captured. Document it; consider auto-pausing when the browser uses the mic. |
+| A call app that a selected browser starts | Medium | Not checked on a real PC. A stream takes the browser's whole process tree. If a link in the browser starts Zoom or Teams as a child process, the call is in that tree. "All apps except" already leaves such a tree out (M5). "Only these apps" does not: the same check there would stop the browser's capture while the call app runs. Decide before M6. |
+| A hotkey belongs to a different app | Low | Seen in M5: `Ctrl+Alt+M` was taken on the dev PC. Tune logs it and the tray's Pause works. Hotkeys that the user can change would fix it. |
 | Process loopback on older Windows 10 | Medium | Check the build at startup; show a clear message. |
 | Exclusive-fullscreen apps hide the overlay | Low | Rare for video players; accept. |
 | Unofficial Shazam API breaks | Low | Shazam code is isolated behind the `Recogniser` trait; track SongRec for fixes. Show a clear "recognition unavailable" state rather than failing silently. |
