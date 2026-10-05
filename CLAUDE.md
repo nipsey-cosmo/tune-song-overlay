@@ -59,5 +59,7 @@ cd src-tauri && cargo test -- --ignored --nocapture   # hardware tests: real cap
 # Network test: one real Shazam request. The file is raw 16 kHz mono f32 samples
 # (ffmpeg -i song.mp3 -ar 16000 -ac 1 -f f32le song.pcm). Skipped if TUNE_TEST_PCM is not set.
 cd src-tauri && TUNE_TEST_PCM=/path/to/song.pcm cargo test shazam -- --ignored --nocapture
+# Classifier check on the same file, with no network: the song must score as music.
+cd src-tauri && TUNE_TEST_PCM=/path/to/song.pcm cargo test classify -- --ignored --nocapture
 cd src-tauri && cargo clippy -- -D warnings
 ```

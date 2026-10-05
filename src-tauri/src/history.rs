@@ -8,7 +8,7 @@ use rusqlite::{params, Connection};
 use crate::recognise::Track;
 
 /// The same song again within this time is one sighting: no change to the row (DESIGN.md §3.3).
-const DUPLICATE_MS: i64 = 10 * 60 * 1000;
+pub const DUPLICATE_MS: i64 = 10 * 60 * 1000;
 
 /// One entry per schema version. Add a new entry to change the schema; never edit an old one.
 const MIGRATIONS: [&str; 1] = ["

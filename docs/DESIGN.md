@@ -163,13 +163,19 @@ Threads: one capture thread per selected app, one DSP/classifier worker, and one
 
 Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A mixer thread wakes every 50 ms and adds exactly as many samples as wall-clock time says are due. A stream that is short contributes silence, so the 12 s `History` always stays in real time, even when no selected app plays. A stream more than 0.5 s ahead loses its oldest samples, so clock drift can't build up latency.
 
-### 5.3 Music classifier: `classify/`
+### 5.3 Music classifier: `classify.rs`
 
-- YAMNet (521 AudioSet classes, Apache-2.0) as ONNX, bundled in `src-tauri/models/yamnet.onnx` (~4 MB) and run with the `ort` crate. Fully offline.
-- **Getting the model (M4):** use an existing ONNX export if a trustworthy one exists. Otherwise convert the official TensorFlow model with `tf2onnx` using a small one-off Python script kept in `scripts/`. Commit the model together with its licence notice.
-- Runs on 0.96 s frames every ~0.5 s. It reads the *Music* class score, with *Speech* as a negative signal.
-- Smoothed over 3 s. Music counts as present when the smoothed score is ≥ 0.5 (adjustable via the sensitivity setting).
-- Budget: well under 1% CPU.
+- YAMNet (521 AudioSet classes, Apache-2.0) as ONNX in `src-tauri/models/yamnet.onnx` (15 MB), compiled into the exe (`include_bytes!`) and run with the `ort` crate. Fully offline.
+- **Decision (M4): the model file comes from Google's official weights**, not from another person's export. `scripts/yamnet_to_onnx.py` reads `yamnet.h5` (it checks the SHA-256) and writes the 27 convolutions out by hand with `h5py` + `onnx`. No TensorFlow and no `tf2onnx` install. The licence notice is `src-tauri/models/yamnet-LICENSE.txt`. The size is 15 MB because the weights are 32-bit floats; the 4 MB TFLite file has 8-bit weights.
+- **Decision (M4): Tune makes the log-mel patch itself** (`log_mel`, with `rustfft`), so the model has only convolutions. It is a port of YAMNet's `features.py`: 25 ms periodic Hann window each 10 ms, 512-point FFT, 64 HTK mel bands from 125 to 7,500 Hz, `ln(mel + 0.001)`. A unit test holds it to reference values from a numpy port of `features.py`.
+- One patch is 96 frames (0.975 s of audio). The worker scores the newest patch each 0.48 s and reads the *Music* class score (class 132).
+- **Decision (M4): Music score only.** *Speech* is not a negative signal: dialogue with no music already scores near 0 for Music (speech 0.98 → music 0.00 in the check), and a second untuned number makes the gate harder to adjust. Add it if the film test shows queries in dialogue-only scenes.
+- Smoothed over 3 s (the mean of 6 scores). Music counts as present when the mean is ≥ 0.5 (a constant until the sensitivity setting in M5). Debug builds log each change with the score.
+- A patch that is all zeros gets no model run, so Tune uses almost no CPU when no selected app plays.
+- ONNX Runtime uses one thread. More threads would spin while they wait.
+- Budget: well under 1% CPU. Measured on a release build (16 logical cores): 1.0% of one core with no sound, 1.7% of one core while music plays.
+- The release exe is 47 MB: 15 MB of weights plus ONNX Runtime. 16-bit weights would halve the model; look at that in M6 if the installer size matters.
+- Checks: a real song scored 0.63 to 0.97 for each patch, text-to-speech 0.00, silence 0.00. `a_real_song_is_music` repeats the first check with `TUNE_TEST_PCM`.
 
 ### 5.4 Fingerprint + recogniser: `recognise/`
 
@@ -192,7 +198,7 @@ Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A
 - Positioned in the bottom-right of the **work area** of the monitor containing the foreground window (`MonitorFromWindow(GetForegroundWindow())`). A watcher thread polls every 250 ms, repositions on change, and re-asserts topmost when the foreground window changes.
 - The React component animates indicator → card → indicator, pauses its timer on hover, and calls `toggle_favourite` on click.
 - **Card hit test (M3):** when the card shows, the overlay sends its box (CSS px) with `set_card_rect`, and `null` when it hides. The watcher thread then polls every 30 ms instead of 250 ms. Rust, not the webview, decides "hover": a click-through window gets no mouse events, so the webview can't see the cursor leave. Rust sends `card-hover` (true/false) and the card pauses its timer on it.
-- `state-changed` carries `listening`, `music`, `identifying` or `paused`. M3 sends all but `music`, which needs the classifier (M4). `track-identified` carries `key`, `title`, `artist` and `favourite`.
+- `state-changed` carries `listening`, `music`, `identifying` or `paused`. `track-identified` carries `key`, `title`, `artist` and `favourite`.
 - The card has no background blur. A webview can only blur its own page, not the windows behind it.
 - **Decision (M3): make the window before `App::run`, not in a `setup` hook.** In `setup`, Tauri makes the window through a message and only logs a WebView2 failure: `build()` returns `Ok` and the first `hwnd()` fails with "the underlying handle is not available". Before `run`, `build()` returns the real error. All of the start code now runs there, so a start error shows a message box (a `setup` error is a panic).
 - **Start after a forced stop (M3):** a forced stop from a console (seen with Git Bash's `timeout`; `Stop-Process` doesn't cause it) can leave the old WebView2 browser process alive for about 50 s. In that time a new webview fails with `0x800700AA` ("The requested resource is in use"). `overlay::create` tries again each second for up to 90 s, then shows the error. Any other WebView2 error fails at once.
@@ -267,6 +273,16 @@ stateDiagram-v2
 
 Expect roughly 40–60 recognition calls for a 2-hour film.
 
+**As built (M4).** `engine.rs` is pure logic with three rules, and `main.rs` gives it the time, the classifier's verdict and each answer. The diagram's states come from these rules; the engine keeps no state enum.
+
+- **When to ask:** music has played for 8 s with no gap, no earlier query is open, and the wait from the last answer is over. A gap in the music starts the 8 s again. The 3 s mean already covers short dips.
+- **The wait:** 30 s after a match. After a miss (no match, or an error): 15 s, 30 s, then 60 s for each miss after that. A match sets it back to 15 s. The wait continues through a gap in the music, so a score that comes and goes can't cause many calls.
+- **A new find:** a song that Tune did not hear in the last 10 minutes. Each match of a song starts its 10 minutes again, so a song that plays for a long time, or a theme that comes back each few minutes, shows one card. Only a new find shows the card and goes to the history. The list of heard songs is in memory: after a restart a song can show again, but the history's own 10-minute rule still holds the count.
+- A manual identify (`Ctrl+Alt+I`, tray) goes through the same engine: it always shows its card, and the engine then knows the song, so no second card follows.
+- The indicator shows `identifying` while a query is open, else `music` while the classifier hears music, else `listening`.
+- **Decision (M4): the card shows on the first match.** Shazam gives no confidence score. A second query that checks the `offset` could confirm a match, but it costs a second request and about 10 s more for each card. The music gate removes the main cause of wrong matches (queries on speech and noise). Add the check if the film test shows wrong cards.
+- Not built: a longer clip when the speech score is high (§10). The first wait of 15 s is the "retry with a fresh clip".
+
 ---
 
 ## 7. Stack
@@ -277,7 +293,7 @@ Expect roughly 40–60 recognition calls for a 2-hour film.
 | Backend | Rust (stable, MSVC toolchain), Tokio |
 | Audio capture | `windows` crate (process loopback, audio sessions); Windows resamples to 16 kHz mono |
 | DSP | `ringbuf` (lock-free SPSC queues) |
-| Classifier | YAMNet ONNX via `ort` |
+| Classifier | YAMNet ONNX via `ort` (ONNX Runtime, a static library that the build downloads) |
 | Recognition | SongRec-derived Shazam signature (`rustfft`, `crc32fast`, `base64`) + `reqwest` with Windows' own TLS (`native-tls`), `serde_json`, `uuid` |
 | Storage | `rusqlite` (bundled), `tauri-plugin-store` |
 | Frontend | React + TypeScript (strict) + Vite, `@tauri-apps/api` (events and commands) |
@@ -309,7 +325,7 @@ tune-song-overlay/
 ├─ scripts/                     # one-off tooling (e.g. YAMNet → ONNX)
 ├─ src-tauri/
 │  ├─ src/
-│  │  ├─ main.rs                # start, tray, hotkeys, identify
+│  │  ├─ main.rs                # start, tray, hotkeys, classifier worker, identify
 │  │  ├─ commands.rs            # Tauri commands
 │  │  ├─ audio/
 │  │  │  ├─ mod.rs              # AudioSource trait
@@ -320,15 +336,15 @@ tune-song-overlay/
 │  │  │  │  └─ watcher.rs       # app start/stop + mixer tick
 │  │  │  ├─ mixer.rs            # mix + 12 s History
 │  │  │  └─ dump.rs             # debug-only WAV dump
-│  │  ├─ classify/yamnet.rs
+│  │  ├─ classify.rs            # YAMNet: log-mel patch + Music score
 │  │  ├─ recognise/
 │  │  │  ├─ mod.rs              # Recogniser trait, Track type
 │  │  │  └─ shazam/             # signature + client (credits SongRec)
-│  │  ├─ engine.rs              # state machine
+│  │  ├─ engine.rs              # when to ask Shazam, what is a new find
 │  │  ├─ history.rs             # SQLite
 │  │  └─ overlay.rs             # positioning, NOACTIVATE, click-through
 │  ├─ capabilities/overlay.json # the overlay may listen for events, nothing more
-│  ├─ models/yamnet.onnx
+│  ├─ models/                   # yamnet.onnx + yamnet-LICENSE.txt (Apache-2.0)
 │  └─ tauri.conf.json
 └─ src/
    ├─ overlay/                  # indicator + card
