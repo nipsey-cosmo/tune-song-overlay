@@ -50,6 +50,8 @@ These are not negotiable. Every component must meet them.
 | **Memory only** | Audio exists only in a ~12 s in-memory ring buffer that is continuously overwritten. It is never written to disk in release builds. (A debug-only WAV dump for development is allowed, behind `#[cfg(debug_assertions)]`.) |
 | **Always visible** | A small indicator is on screen whenever capture is running. If it isn't there, nothing is being listened to. |
 
+**Decision (M5.5): a song clip is not captured audio.** A click on a row's clip control (§3.4) makes one request to Apple's CDN for that clip, as the cover download does. No captured audio leaves the PC, and nothing goes out until the user clicks. WebView2 can keep the clip in its cache on disk. "Memory only" is about the audio that Tune captures; the clip is Apple's public file. Adam accepted this reading on 2026-10-05.
+
 ---
 
 ## 3. User experience
@@ -95,7 +97,14 @@ Tabs: **History**, **Favourites**, **Apps**, **Settings**.
 **Decision (M5):** the window starts hidden. The tray's History, Favourites and Settings items show it on that tab, and a close hides it. **Settings is a fourth tab**: the mockup has no settings screen.
 
 - **History:** every song ever found, one row per song. **Favourites:** songs with a heart. Both lists use the same row design.
-- **Row:** cover art · title · artist · album · source-app pill · Spotify / YouTube search links · last found (day + time) · **Found ×N** · heart toggle.
+- **Row:** cover art · title · artist · album · source-app pill · Spotify / YouTube search links · last found (day + time) · **Found ×N** · clip control · heart toggle.
+- **Song clip (M5.5):** a round button left of the heart plays Apple's free clip of that song (30 to 90 s), so the user can check that the match is correct. A ring round the button shows the progress.
+  - One clip plays at a time. A click on a different row starts that clip. A click on the clip that plays stops it: there is no pause, no seek and no volume control (`PREVIEW_VOLUME` in `usePreview.ts` is the one knob).
+  - At the end of the clip the control goes back to idle.
+  - A song with no clip has an empty place there, so the hearts stay in line. A clip that does not load loses its control until the window loads again, with no error text.
+  - The clip stops when its row leaves the screen (a different tab where the song is not in the list, a search, a remove), when the window hides, and when Tune quits. A close only hides the window and the page stays "visible", so Rust sends `app-hidden`.
+  - A song from before M5.5 has no clip until Tune finds it again (§5.6). Not built: a lookup for those songs, and a clip on the overlay card (the card sits over a film that plays the song).
+  - The policy of the window names one media host: `media-src https://audio-ssl.itunes.apple.com` in `tauri.conf.json`. Checked in a production-style build: the clip plays, and a media file from a different host is blocked.
 - **Search box** (above the lists; hidden on the Apps tab): matches title, artist, album or source app as you type, and highlights the matching text. Tab counts show matches out of the total, e.g. `3/48`.
 - **Sort menu:** Last found (default) · First found · Most found · Title A–Z · Artist A–Z. When sorting by First found, rows show the first found date instead. Search and sort apply to both tabs. The sort choice is remembered between launches.
 - Empty states: "No songs found yet." / "No favourites yet. Click ♡ on a song card to save it here." / "No songs match "…"."
@@ -123,7 +132,7 @@ Apps are matched by executable name (e.g. `chrome.exe`). Show a "Playing now" ma
 
 ## 4. Architecture
 
-All audio work happens in the Rust backend. The React frontend only displays results. It receives events from Rust (`state-changed`, `track-identified`, `card-hover`, `songs-changed`, `settings-changed`, `show-tab`) and sends commands back (`toggle_favourite`, `set_card_rect`, `list_songs`, `remove_song`, `export_csv`, `open_search`, `list_apps`, `get_settings`, `set_settings`). Pause and identify are in the tray and on hotkeys, not commands. The frontend uses `@tauri-apps/api` for both.
+All audio work happens in the Rust backend. The React frontend only displays results. It receives events from Rust (`state-changed`, `track-identified`, `card-hover`, `songs-changed`, `settings-changed`, `show-tab`, `app-hidden`) and sends commands back (`toggle_favourite`, `set_card_rect`, `list_songs`, `remove_song`, `export_csv`, `open_search`, `list_apps`, `get_settings`, `set_settings`). Pause and identify are in the tray and on hotkeys, not commands. The frontend uses `@tauri-apps/api` for both.
 
 ```mermaid
 flowchart LR
@@ -156,6 +165,7 @@ Threads: one capture thread per selected app, one DSP/classifier worker, and one
 - Use **process loopback**: `ActivateAudioInterfaceAsync` with `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK` and `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`. This captures an app and its child processes, which matters for browsers.
 - "Only these apps" mode: one stream per selected app, mixed together.
 - **Decision (M5): "All apps except" does not use `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`.** One exclude stream leaves out one process tree. With two excluded apps (Teams and Discord), each of the two streams has the other app in it, and the only way to remove both is the whole-system mix, which hard constraint 2 forbids. So this mode also uses include streams: one for the top process of each app that has an audio session and is not excluded (`except_roots` in `watcher.rs`, each 2 s). It leaves out a session below an excluded app with any name (the new Teams plays from a WebView2 child process), a tree that has an excluded app in it, and a tree that has a different target in it (Explorer). A browser that an excluded app started stays out until the browser starts again: the safe side.
+- **Decision (M5.5): Tune never captures its own process tree, and never lists it.** The app window plays song clips from Tune's own WebView2 processes (checked: `tune.exe` → `msedgewebview2.exe` → the audio process). Without a rule, "All apps except" captures the clip and finds the song again, and so does "Only these apps" with `msedgewebview2.exe` ticked. `outside_tree` in `watcher.rs` takes the roots of both modes and leaves out a root in Tune's tree, and a root above Tune (a stream takes the whole tree below its root). `list_apps` leaves out a session in Tune's tree, so the Apps tab shows no row for the clip. A WebView2 of a different app stays an app like any other.
 - Each stream targets the **root process** of a selected app: a process whose parent is not the same executable. The process tree mode then covers its children (browser audio plays from a child process).
 - The app picker enumerates audio sessions via `IAudioSessionManager2`, on render endpoints only.
 - Watch for selected apps starting and stopping, and (re)open streams accordingly. M1 polls the process list every 2 s.
@@ -195,6 +205,7 @@ Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A
 - The algorithm looks 46 FFT passes back, so the last 0.37 s of a clip adds no peaks. SongRec has the same limit.
 - **Request (M2):** the location and timezone in the request are SongRec's fixed values, never the user's. 10 s timeout. A fingerprint of 8 s is a few KB.
 - `Ctrl+Alt+I` and the tray's "Identify now" show the result as a card (M3) and log it. Only one identify runs at a time. A hotkey that another app already owns is logged, not fatal: the tray still works.
+- **Clip URL (M5.5):** `Track` has `preview_url`. It is the `uri` of the first `track.hub.actions` item with `"type": "uri"` in Shazam's reply, so it is the clip of the exact track that Shazam found. Tune keeps it only if it starts with `https://audio-ssl.itunes.apple.com/`: the reply is network data, and the app window plays this URL. A track with no Apple Music entry has no such action. Not used: Apple's search API (it finds by text, so it can return a different version of the song), and a Shazam lookup by track key (`404` on 2026-10-05).
 - Network test: `identifies_a_real_song` sends one real fingerprint. It needs `TUNE_TEST_PCM` (see CLAUDE.md) and is skipped without it.
 
 ### 5.5 Overlay: `overlay.rs` + `src/overlay/`
@@ -236,9 +247,13 @@ CREATE TABLE songs (
 CREATE INDEX idx_songs_last  ON songs(last_found_at);
 CREATE INDEX idx_songs_first ON songs(first_found_at);
 CREATE INDEX idx_songs_times ON songs(times_found);
+
+-- Migration 2 (M5.5)
+ALTER TABLE songs ADD COLUMN preview_url TEXT;   -- Apple's clip of the song
 ```
 
 - **Found:** a single upsert: `INSERT … ON CONFLICT(track_key) DO UPDATE SET last_found_at = excluded.last_found_at, last_source_app = excluded.last_source_app, times_found = times_found + 1 WHERE excluded.last_found_at - songs.last_found_at >= 600000`. The `WHERE` is the 10-minute rule for the count (M3), so it also holds after a restart. The engine's own duplicate check (M4) decides if the card shows.
+- **Clip URL (M5.5):** a second statement after the upsert, `UPDATE songs SET preview_url = coalesce(?2, preview_url) WHERE track_key = ?1`. It is outside the 10-minute rule on purpose: each sighting gives the URL again, so a song from before M5.5 gets its clip when Tune finds it again, and a URL that Apple moved is replaced. A sighting with no URL keeps the old one. `list_songs` returns it as `preview`. The CSV has no clip column.
 - `last_source_app` is the first selected app that plays audio at the time of the query. The mixer adds the streams together, so two apps that play at the same time can't be told apart.
 - **List (M5):** one command, `list_songs(query, sort)`, with no `tab`. It returns the songs that match, plus the count of all songs and of all favourites. The Favourites tab is the rows with a heart, so one call gives both lists and both tab counts (`3/48`).
 - **Search (M5):** `instr(lower(title), lower(?1)) OR …` on title, artist, album and `last_source_app`, called 150 ms after typing stops. `instr` has no wildcards, so `%` and `_` need no escape. As with `LIKE`, case only folds for ASCII letters. Move to FTS5 only if needed.
@@ -363,7 +378,7 @@ tune-song-overlay/
 ├─ overlay.html, app.html       # one page for each window
 └─ src/
    ├─ overlay/                  # indicator + card
-   └─ app/                      # App (tabs, search, sort), SongList, Apps, Settings
+   └─ app/                      # App (tabs, search, sort), SongList, usePreview (song clip), Apps, Settings
 ```
 
 ---
@@ -380,6 +395,7 @@ Build **one milestone at a time**. Each ends with a manual check that the user r
 | **M3** | **Indicator + card.** All indicator states, card animation, clickable heart (NOACTIVATE + cursor-polling click-through), SQLite `songs` table + upsert + `toggle_favourite`. | M2's result shows as a card over fullscreen Netflix. Clicking the heart saves it **without leaving fullscreen**. |
 | **M4** | **Automatic.** YAMNet ONNX classifier + engine state machine + duplicate window + backoff. | A full film plays with no manual input. No cards appear during dialogue-only scenes. |
 | **M5** | **App window.** History / Favourites tabs with Found ×N, search + sort, cover art cache, Apps tab (both modes), settings, heart hotkey, remove song, CSV export. | Matches `docs/mockup.html`. |
+| **M5.5** | **Song clip.** A control on each History and Favourites row plays Apple's free clip of that song. Tune never captures its own process tree. | A film plays, Tune finds a song, and a click on that row's control plays the same song. A second click stops it. With "All apps except" on, the clip makes no card and no new find. |
 | **M6** | **Ship.** NSIS installer, autostart, first-run screen explaining what's captured and what's sent, README with screenshots. | A clean install on another Windows machine works. |
 
 ---
@@ -394,6 +410,7 @@ Build **one milestone at a time**. Each ends with a manual check that the user r
 | Calls inside a selected browser | Medium | Capture is per app, so a Meet tab in Chrome would be captured. Document it; consider auto-pausing when the browser uses the mic. |
 | A call app that a selected browser starts | Medium | Not checked on a real PC. A stream takes the browser's whole process tree. If a link in the browser starts Zoom or Teams as a child process, the call is in that tree. "All apps except" already leaves such a tree out (M5). "Only these apps" does not: the same check there would stop the browser's capture while the call app runs. Decide before M6. |
 | A hotkey belongs to a different app | Low | Seen in M5: `Ctrl+Alt+M` was taken on the dev PC. Tune logs it and the tray's Pause works. Hotkeys that the user can change would fix it. |
+| A reused process ID makes an app look like Tune's child | Low | The own-tree rule (M5.5) and `except_roots` trust the parent process IDs. Windows uses an ID again after a process ends. If an app's parent ended and Tune then got that parent's ID, the app gets no capture until Tune or the app starts again. Fix if seen: compare the process start times. |
 | Process loopback on older Windows 10 | Medium | Check the build at startup; show a clear message. |
 | Exclusive-fullscreen apps hide the overlay | Low | Rare for video players; accept. |
 | Unofficial Shazam API breaks | Low | Shazam code is isolated behind the `Recogniser` trait; track SongRec for fixes. Show a clear "recognition unavailable" state rather than failing silently. |
