@@ -14,10 +14,20 @@ body {
   user-select: none;
   font-family: var(--ui);
 }
+/* The corner setting. `inset` is top, right, bottom, left. Rust puts the window in the
+   same corner of the screen. */
 #root {
   position: fixed;
-  right: var(--edge);
-  bottom: var(--edge);
+  inset: auto var(--edge) var(--edge) auto;
+}
+[data-corner="bottom-left"] #root {
+  inset: auto auto var(--edge) var(--edge);
+}
+[data-corner="top-right"] #root {
+  inset: var(--edge) var(--edge) auto auto;
+}
+[data-corner="top-left"] #root {
+  inset: var(--edge) auto auto var(--edge);
 }
 
 /* ---------- Indicator ---------- */
@@ -70,8 +80,7 @@ body {
 /* ---------- Song card ---------- */
 .card {
   position: absolute;
-  right: 0;
-  bottom: 0;
+  inset: auto 0 0 auto;
   box-sizing: border-box;
   font-size: 13px;
   width: max-content;
@@ -100,6 +109,19 @@ body {
   opacity: 1;
   transform: none;
   pointer-events: auto;
+}
+/* The card grows from the corner that the indicator is in. */
+[data-corner="bottom-left"] .card {
+  inset: auto auto 0 0;
+  transform-origin: bottom left;
+}
+[data-corner="top-right"] .card {
+  inset: 0 0 auto auto;
+  transform-origin: top right;
+}
+[data-corner="top-left"] .card {
+  inset: 0 auto auto 0;
+  transform-origin: top left;
 }
 /* Rust sets .hover from the cursor position; :hover can stay on after the cursor leaves. */
 .card.hover {

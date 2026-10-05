@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 
-use super::{AppInfo, AudioSource, History};
+use super::{AppInfo, AudioSource, History, Selection};
 
 /// Process loopback arrived in Windows 10 2004 (build 19041).
 const MIN_BUILD: u32 = 19041;
@@ -32,11 +32,11 @@ impl WindowsSource {
 }
 
 impl AudioSource for WindowsSource {
-    fn start(&mut self, apps: &[String]) -> anyhow::Result<()> {
+    fn start(&mut self, apps: &Selection) -> anyhow::Result<()> {
         self.stop();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
-            let (apps, history, stop) = (apps.to_vec(), self.history.clone(), stop.clone());
+            let (apps, history, stop) = (apps.clone(), self.history.clone(), stop.clone());
             thread::Builder::new()
                 .name("capture-watch".into())
                 .spawn(move || watcher::run(apps, history, stop))?
@@ -140,7 +140,9 @@ mod tests {
 
         let history = Arc::new(History::new());
         let mut source = WindowsSource::new(history.clone());
-        source.start(&["powershell.exe".to_string()]).unwrap();
+        source
+            .start(&Selection::Only(vec!["powershell.exe".to_string()]))
+            .unwrap();
         thread::sleep(Duration::from_secs(6));
         let audio = history.last(2);
         source.stop();

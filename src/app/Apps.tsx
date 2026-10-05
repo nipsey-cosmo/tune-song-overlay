@@ -1,0 +1,95 @@
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { Save, Settings } from "./App";
+import { appName, hue } from "./names";
+
+type AppRow = { exe: string; playing: boolean; call: boolean };
+
+const MODES = [
+  ["only", "Only these apps", "Listen to the apps you tick, nothing else"],
+  ["except", "All apps except", "Listen to everything apart from the apps you tick"],
+] as const;
+
+export function Apps({ settings, save }: { settings: Settings; save: Save }) {
+  const [apps, setApps] = useState<AppRow[]>([]);
+
+  // Rust gives the apps that play audio now and the apps that are ticked.
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      void invoke<AppRow[]>("list_apps").then((now) => {
+        if (!live) return;
+        // A row stays while the tab is open, so an app that the user unticks is still
+        // there to tick again.
+        setApps((old) => {
+          const gone = old.filter((o) => !now.some((n) => n.exe === o.exe));
+          const rows = [...now, ...gone.map((o) => ({ ...o, playing: false }))];
+          return rows.sort((a, b) => a.exe.localeCompare(b.exe));
+        });
+      });
+    load();
+    const timer = setInterval(load, 2000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const { mode } = settings;
+  const ticked = settings[mode];
+  const n = ticked.length;
+  return (
+    <div className="apps">
+      <div className="modes" role="group" aria-label="Listening mode">
+        {MODES.map(([id, title, text]) => (
+          <button
+            key={id}
+            className="mode"
+            aria-pressed={mode === id}
+            onClick={() => save({ mode: id })}
+          >
+            <b>{title}</b>
+            <span>{text}</span>
+          </button>
+        ))}
+      </div>
+      <ul className="applist">
+        {apps.map((app) => (
+          <li key={app.exe} className="app">
+            <label>
+              <input
+                type="checkbox"
+                checked={ticked.includes(app.exe)}
+                onChange={(e) =>
+                  save({
+                    [mode]: e.target.checked
+                      ? [...ticked, app.exe]
+                      : ticked.filter((exe) => exe !== app.exe),
+                  })
+                }
+              />
+              <span className="ico" style={{ background: `hsl(${hue(app.exe)} 55% 45%)` }}>
+                {appName(app.exe).charAt(0)}
+              </span>
+              <span className="name">
+                {appName(app.exe)}
+                <span className="exe">{app.exe}</span>
+              </span>
+            </label>
+            {app.call && (
+              <span className="callflag">
+                Call app{mode === "except" && " · excluded by default"}
+              </span>
+            )}
+            {app.playing && <span className="live">Playing now</span>}
+          </li>
+        ))}
+      </ul>
+      <p className="hint">
+        {mode === "only"
+          ? `Listening to ${n} app${n === 1 ? "" : "s"}. Anything not ticked is never captured.`
+          : `Listening to every app except the ${n} ticked. Call apps are ticked by default so calls are never captured.`}
+      </p>
+    </div>
+  );
+}

@@ -5,9 +5,9 @@ import { listen } from "@tauri-apps/api/event";
 // Rust hides the whole window while paused.
 type State = "listening" | "music" | "identifying" | "paused";
 type Track = { key: string; title: string; artist: string; favourite: boolean };
+/** The settings that the overlay uses (DESIGN.md §3.6). */
+type Settings = { card_secs: number; corner: string };
 
-/** How long the card stays, in ms (DESIGN.md §6). The time doesn't run while hovered. */
-const HOLD = 6000;
 const LABELS: Record<State, string> = {
   listening: "Tune is listening",
   music: "Music detected",
@@ -22,13 +22,24 @@ export function Overlay() {
   const [shown, setShown] = useState(false);
   const [hover, setHover] = useState(false);
   const [pop, setPop] = useState(false);
+  const [corner, setCorner] = useState("bottom-right");
   const card = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLElement>(null);
-  // The timer reads this on each frame, so a hover change doesn't restart it.
+  // The timer reads these on each frame, so a change doesn't restart it.
   const hovering = useRef(false);
+  // How long the card stays, in ms. The time doesn't run while hovered.
+  const hold = useRef(6000);
 
   useEffect(() => {
+    const use = (settings: Settings) => {
+      hold.current = settings.card_secs * 1000;
+      setCorner(settings.corner);
+      // The CSS puts the indicator and the card in this corner.
+      document.documentElement.dataset.corner = settings.corner;
+    };
+    void invoke<Settings>("get_settings").then(use);
     const listeners = [
+      listen<Settings>("settings-changed", (e) => use(e.payload)),
       listen<State>("state-changed", (e) => {
         setState(e.payload);
         if (e.payload === "paused") setShown(false);
@@ -51,24 +62,27 @@ export function Overlay() {
   // Tell Rust where the card is, so it can make that box take clicks.
   useEffect(() => {
     const el = card.current;
-    const corner = el?.parentElement?.getBoundingClientRect();
-    // The card's box at full size: it grows from its parent's bottom-right corner.
-    const rect =
-      shown && el && corner
-        ? [corner.right - el.offsetWidth, corner.bottom - el.offsetHeight, corner.right, corner.bottom]
-        : null;
+    const box = el?.parentElement?.getBoundingClientRect();
+    let rect = null;
+    if (shown && el && box) {
+      // The card's box at full size: it grows from the corner of its parent.
+      const left = corner.endsWith("left") ? box.left : box.right - el.offsetWidth;
+      const top = corner.startsWith("top") ? box.top : box.bottom - el.offsetHeight;
+      rect = [left, top, left + el.offsetWidth, top + el.offsetHeight];
+    }
     void invoke("set_card_rect", { rect });
-  }, [shown, track]);
+  }, [shown, track, corner]);
 
   // The countdown. A new track starts it again.
   useEffect(() => {
     if (!shown) return;
-    let remain = HOLD;
+    const total = hold.current;
+    let remain = total;
     let last = 0;
     let frame = requestAnimationFrame(function tick(now) {
       if (last && !hovering.current) remain -= now - last;
       last = now;
-      if (bar.current) bar.current.style.transform = `scaleX(${Math.max(0, remain / HOLD)})`;
+      if (bar.current) bar.current.style.transform = `scaleX(${Math.max(0, remain / total)})`;
       if (remain <= 0) setShown(false);
       else frame = requestAnimationFrame(tick);
     });

@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{params, Connection};
+use serde::Serialize;
 
 use crate::recognise::Track;
 
@@ -100,6 +101,146 @@ impl Songs {
             |row| row.get(0),
         )
     }
+
+    /// The songs that match `query` in the title, artist, album or source app, in the
+    /// order of `sort` (DESIGN.md §5.6). An empty query matches all. Favourites are the
+    /// rows with `favourite`, so one list serves both tabs and both tab counts.
+    /// ponytail: `lower()` changes ASCII letters only, so "é" doesn't find "É". ICU or FTS5
+    /// if that matters.
+    pub fn list(&self, query: &str, sort: &str) -> rusqlite::Result<List> {
+        // Fixed text only: `sort` comes from the webview and never goes into the SQL.
+        let order = match sort {
+            "first" => "first_found_at DESC",
+            "most" => "times_found DESC, last_found_at DESC",
+            "title" => "title COLLATE NOCASE",
+            "artist" => "artist COLLATE NOCASE, title COLLATE NOCASE",
+            _ => "last_found_at DESC",
+        };
+        let conn = self.conn();
+        let songs = conn
+            .prepare(&format!(
+                "SELECT track_key, title, artist, album, art_path, last_source_app,
+                        first_found_at, last_found_at, times_found, favourited_at IS NOT NULL
+                 FROM songs
+                 WHERE ?1 = '' OR instr(lower(title), lower(?1)) OR instr(lower(artist), lower(?1))
+                    OR instr(lower(album), lower(?1)) OR instr(lower(last_source_app), lower(?1))
+                 ORDER BY {order}"
+            ))?
+            .query_map([query], |r| {
+                Ok(Song {
+                    key: r.get(0)?,
+                    title: r.get(1)?,
+                    artist: r.get(2)?,
+                    album: r.get(3)?,
+                    art: r.get(4)?,
+                    source_app: r.get(5)?,
+                    first_found_at: r.get(6)?,
+                    last_found_at: r.get(7)?,
+                    times_found: r.get(8)?,
+                    favourite: r.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let (total, favourites) = conn.query_row(
+            "SELECT count(*), count(favourited_at) FROM songs",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(List {
+            songs,
+            total,
+            favourites,
+        })
+    }
+
+    /// Removes a song and returns the path of its cached cover, if it has one.
+    pub fn remove(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.conn().query_row(
+            "DELETE FROM songs WHERE track_key = ?1 RETURNING art_path",
+            [key],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn set_art(&self, key: &str, path: &str) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "UPDATE songs SET art_path = ?2 WHERE track_key = ?1",
+            [key, path],
+        )?;
+        Ok(())
+    }
+
+    /// (key, cover URL) of each song that has a cover URL and no cached cover.
+    pub fn missing_art(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        self.conn()
+            .prepare("SELECT track_key, art_url FROM songs WHERE art_path IS NULL AND art_url IS NOT NULL")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
+    /// All songs as CSV, newest first. SQLite formats the times in the local timezone.
+    pub fn csv(&self) -> rusqlite::Result<String> {
+        const COLUMNS: usize = 8;
+        let mut csv = String::from(
+            "Title,Artist,Album,Source app,First found,Last found,Times found,Favourite\r\n",
+        );
+        let conn = self.conn();
+        let mut songs = conn.prepare(
+            "SELECT title, artist, ifnull(album, ''), ifnull(last_source_app, ''),
+                    strftime('%Y-%m-%d %H:%M', first_found_at / 1000, 'unixepoch', 'localtime'),
+                    strftime('%Y-%m-%d %H:%M', last_found_at / 1000, 'unixepoch', 'localtime'),
+                    CAST(times_found AS TEXT),
+                    CASE WHEN favourited_at IS NULL THEN 'no' ELSE 'yes' END
+             FROM songs ORDER BY last_found_at DESC",
+        )?;
+        let mut rows = songs.query([])?;
+        while let Some(row) = rows.next()? {
+            for i in 0..COLUMNS {
+                csv += &csv_field(&row.get::<_, String>(i)?);
+                csv += if i + 1 < COLUMNS { "," } else { "\r\n" };
+            }
+        }
+        Ok(csv)
+    }
+}
+
+/// One song, as the app window shows it.
+#[derive(Debug, Serialize)]
+pub struct Song {
+    pub key: String,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    /// The path of the cached cover.
+    pub art: Option<String>,
+    pub source_app: Option<String>,
+    pub first_found_at: i64,
+    pub last_found_at: i64,
+    pub times_found: i64,
+    pub favourite: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct List {
+    pub songs: Vec<Song>,
+    /// All songs and all favourites, whatever the query.
+    pub total: i64,
+    pub favourites: i64,
+}
+
+/// Quotes a field if CSV needs it. A spreadsheet reads a cell that starts with `=`, `+`,
+/// `-` or `@` as a formula, and the song names come from Shazam, so such a cell gets a `'`
+/// in front.
+fn csv_field(field: &str) -> String {
+    let mut out = String::new();
+    if field.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        out.push('\'');
+    }
+    out += field;
+    if out.contains([',', '"', '\n', '\r']) {
+        out = format!("\"{}\"", out.replace('"', "\"\""));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -158,6 +299,108 @@ mod tests {
         assert!(songs.found(&track(), None, 20 * MIN).unwrap());
         assert!(!songs.toggle_favourite("40333609", 2).unwrap());
         assert!(songs.toggle_favourite("unknown", 3).is_err());
+    }
+
+    /// Three songs: "Dreams" (found at 1 min), "Heroes" (2 min, then again at 20 min, from
+    /// VLC) and "=Tiny, \"Dancer\"" (3 min, a favourite).
+    fn three_songs() -> Songs {
+        let songs = songs();
+        let song = |key: &str, title: &str, artist: &str, album: Option<&str>| Track {
+            key: key.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.map(String::from),
+            art_url: None,
+        };
+        let dreams = song("1", "Dreams", "Fleetwood Mac", Some("Rumours"));
+        let heroes = song("2", "Heroes", "David Bowie", None);
+        let tiny = song("3", "=Tiny, \"Dancer\"", "elton john", Some("Madman"));
+        songs.found(&dreams, Some("chrome.exe"), MIN).unwrap();
+        songs.found(&heroes, Some("chrome.exe"), 2 * MIN).unwrap();
+        songs.found(&tiny, None, 3 * MIN).unwrap();
+        songs.found(&heroes, Some("vlc.exe"), 20 * MIN).unwrap();
+        songs.toggle_favourite("3", 4 * MIN).unwrap();
+        songs
+    }
+
+    fn keys(songs: &Songs, query: &str, sort: &str) -> String {
+        let list = songs.list(query, sort).unwrap();
+        assert_eq!((list.total, list.favourites), (3, 1));
+        let keys: Vec<&str> = list.songs.iter().map(|s| s.key.as_str()).collect();
+        keys.join("")
+    }
+
+    #[test]
+    fn the_list_sorts_in_each_order() {
+        let songs = three_songs();
+        assert_eq!(keys(&songs, "", "last"), "231");
+        assert_eq!(keys(&songs, "", "first"), "321");
+        assert_eq!(keys(&songs, "", "most"), "231");
+        assert_eq!(keys(&songs, "", "title"), "312");
+        // No case in the order: "elton john" is after "David Bowie", before "Fleetwood Mac".
+        assert_eq!(keys(&songs, "", "artist"), "231");
+        // An unknown sort is "last", and its text never gets to the SQL.
+        assert_eq!(keys(&songs, "", "title; DROP TABLE songs"), "231");
+    }
+
+    #[test]
+    fn the_search_looks_in_title_artist_album_and_app() {
+        let songs = three_songs();
+        assert_eq!(keys(&songs, "DREAM", "last"), "1");
+        assert_eq!(keys(&songs, "bowie", "last"), "2");
+        assert_eq!(keys(&songs, "madman", "last"), "3");
+        assert_eq!(keys(&songs, "chrome", "last"), "1");
+        assert_eq!(keys(&songs, "e", "title"), "312");
+        assert_eq!(keys(&songs, "zzz", "last"), "");
+        // `%` and `_` are plain characters, not wildcards.
+        assert_eq!(keys(&songs, "%", "last"), "");
+        let list = songs.list("tiny", "last").unwrap();
+        assert!(list.songs[0].favourite);
+        assert_eq!(list.songs[0].source_app, None);
+    }
+
+    #[test]
+    fn remove_deletes_one_song_and_gives_its_cover_path() {
+        let songs = three_songs();
+        songs.set_art("1", r"C:\art\1.jpg").unwrap();
+        assert_eq!(songs.remove("1").unwrap(), Some(r"C:\art\1.jpg".into()));
+        assert_eq!(songs.remove("2").unwrap(), None);
+        assert!(songs.remove("2").is_err());
+        assert_eq!(songs.list("", "last").unwrap().total, 1);
+    }
+
+    #[test]
+    fn a_song_with_a_cover_url_and_no_file_needs_its_cover() {
+        let songs = songs();
+        songs.found(&track(), None, 0).unwrap();
+        let missing = songs.missing_art().unwrap();
+        let cover = "https://example.com/art.jpg".to_string();
+        assert_eq!(missing, vec![("40333609".to_string(), cover)]);
+        songs.set_art("40333609", "art.jpg").unwrap();
+        assert!(songs.missing_art().unwrap().is_empty());
+        assert_eq!(
+            songs.list("", "last").unwrap().songs[0].art.as_deref(),
+            Some("art.jpg")
+        );
+    }
+
+    #[test]
+    fn the_csv_quotes_fields_and_stops_formulas() {
+        assert_eq!(csv_field("Heroes"), "Heroes");
+        assert_eq!(csv_field("a, b"), "\"a, b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("=1+1"), "'=1+1");
+        assert_eq!(csv_field("@ MEH"), "'@ MEH");
+
+        let csv = three_songs().csv().unwrap();
+        let lines: Vec<&str> = csv.split("\r\n").collect();
+        assert_eq!(lines.len(), 5); // the header, three songs, and the end of the last line
+        assert!(lines[0].starts_with("Title,Artist,Album,"));
+        // Newest first. The times are local, so the test reads the other columns only.
+        assert!(lines[1].starts_with("Heroes,David Bowie,,vlc.exe,19"));
+        assert!(lines[1].ends_with(",2,no"));
+        assert!(lines[2].starts_with("\"'=Tiny, \"\"Dancer\"\"\",elton john,Madman,,"));
+        assert!(lines[2].ends_with(",1,yes"));
     }
 
     #[test]

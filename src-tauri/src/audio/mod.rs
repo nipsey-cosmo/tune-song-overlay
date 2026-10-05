@@ -19,10 +19,29 @@ pub struct AppInfo {
     pub playing: bool,
 }
 
+/// Which apps to capture (DESIGN.md §3.5). Lowercase executable names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    /// These apps and nothing else.
+    Only(Vec<String>),
+    /// Each app that plays audio, but not these.
+    Except(Vec<String>),
+}
+
+impl Selection {
+    /// The selection lets this executable in.
+    pub fn wants(&self, exe: &str) -> bool {
+        match self {
+            Self::Only(apps) => apps.iter().any(|a| a == exe),
+            Self::Except(apps) => !apps.iter().any(|a| a == exe),
+        }
+    }
+}
+
 /// Captures the selected apps' output into a shared `History`.
 pub trait AudioSource {
-    /// Starts capture of these executables (lowercase names), replacing any earlier selection.
-    fn start(&mut self, apps: &[String]) -> anyhow::Result<()>;
+    /// Starts capture of this selection, replacing any earlier one.
+    fn start(&mut self, apps: &Selection) -> anyhow::Result<()>;
     /// Stops all capture and clears the history.
     fn stop(&mut self);
     /// Apps with an audio session on any output device.
@@ -42,17 +61,26 @@ pub fn test_pcm() -> Option<Vec<f32>> {
     Some(samples.map(|b| f32::from_le_bytes(*b)).collect())
 }
 
-/// ponytail: hard-coded until the Apps tab (M5) lets the user choose.
-pub fn default_apps() -> Vec<String> {
-    [
-        "chrome.exe",
-        "msedge.exe",
-        "firefox.exe",
-        "brave.exe",
-        "opera.exe",
-        "vivaldi.exe",
-        "vlc.exe",
-    ]
-    .map(String::from)
-    .to_vec()
-}
+/// Ticked in "Only these apps" until the user changes the list. A streaming app (Netflix,
+/// Prime Video, Disney+) shows in the Apps tab when it plays, and the user ticks it there.
+/// In A–Z order, as the settings keep a list.
+pub const DEFAULT_APPS: [&str; 7] = [
+    "brave.exe",
+    "chrome.exe",
+    "firefox.exe",
+    "msedge.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "vlc.exe",
+];
+
+/// Apps for calls: flagged in the Apps tab, and ticked in "All apps except" by default.
+/// In A–Z order too.
+pub const CALL_APPS: [&str; 6] = [
+    "discord.exe",
+    "ms-teams.exe",
+    "skype.exe",
+    "slack.exe",
+    "teams.exe",
+    "zoom.exe",
+];

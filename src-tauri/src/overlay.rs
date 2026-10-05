@@ -5,7 +5,7 @@
 //! uses `SW_SHOW`, which activates the window. Calling Win32 directly keeps every change
 //! non-activating, so the overlay can never knock a video out of fullscreen.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use tauri::{App, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+
+use crate::settings::Corner;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -48,6 +50,8 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
 
 // ponytail: global flag until the engine owns the running/paused state (M4).
 static PAUSED: AtomicBool = AtomicBool::new(false);
+/// The corner of the work area that the overlay sits in: bit 0 is left, bit 1 is top.
+static CORNER: AtomicU8 = AtomicU8::new(0);
 /// The card's box in CSS px from the window's top-left corner: [left, top, right, bottom].
 /// `None` while the card is hidden.
 static CARD: Mutex<Option<[f32; 4]>> = Mutex::new(None);
@@ -120,6 +124,17 @@ pub fn set_paused(app: &AppHandle, paused: bool) {
     }
 }
 
+/// The watcher moves the window on its next tick.
+pub fn set_corner(corner: Corner) {
+    let bits = match corner {
+        Corner::BottomRight => 0,
+        Corner::BottomLeft => 1,
+        Corner::TopRight => 2,
+        Corner::TopLeft => 3,
+    };
+    CORNER.store(bits, Ordering::Relaxed);
+}
+
 /// The overlay says where its card is, or `None` when the card hides.
 pub fn set_card(rect: Option<[f32; 4]>) {
     *CARD.lock().unwrap_or_else(|e| e.into_inner()) = rect;
@@ -184,7 +199,8 @@ unsafe fn sync(hwnd: HWND, last_fg: &mut HWND, card: Option<[f32; 4]>) -> bool {
         if GetMonitorInfoW(mon, &mut info).as_bool()
             && GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y).is_ok()
         {
-            let target = corner(info.rcWork, dpi);
+            let at = CORNER.load(Ordering::Relaxed);
+            let target = corner(info.rcWork, dpi, at & 1 != 0, at & 2 != 0);
             let mut current = RECT::default();
             let _ = GetWindowRect(hwnd, &mut current);
             // A new foreground window (e.g. a player going fullscreen) may have been raised
@@ -218,14 +234,18 @@ fn over_card(win: RECT, card: [f32; 4], dpi: u32, cursor: POINT) -> bool {
     (card[0]..card[2]).contains(&x) && (card[1]..card[3]).contains(&y)
 }
 
-/// Physical-pixel window rect whose bottom-right corner is the work area's bottom-right corner.
-fn corner(work: RECT, dpi: u32) -> RECT {
+/// Physical-pixel window rect in a corner of the work area: the bottom-right one, unless
+/// `left` or `top` say otherwise.
+fn corner(work: RECT, dpi: u32, left: bool, top: bool) -> RECT {
     let scale = |v: i32| (i64::from(v) * i64::from(dpi) / 96) as i32;
+    let (width, height) = (scale(SIZE.0), scale(SIZE.1));
+    let x = if left { work.left } else { work.right - width };
+    let y = if top { work.top } else { work.bottom - height };
     RECT {
-        left: work.right - scale(SIZE.0),
-        top: work.bottom - scale(SIZE.1),
-        right: work.right,
-        bottom: work.bottom,
+        left: x,
+        top: y,
+        right: x + width,
+        bottom: y + height,
     }
 }
 
@@ -246,7 +266,7 @@ mod tests {
     fn corner_at_100_percent() {
         // 1080p with a 40px taskbar at the bottom.
         assert_eq!(
-            corner(rect(0, 0, 1920, 1040), 96),
+            corner(rect(0, 0, 1920, 1040), 96, false, false),
             rect(1600, 944, 1920, 1040)
         );
     }
@@ -255,7 +275,7 @@ mod tests {
     fn corner_scales_with_dpi_on_a_second_monitor() {
         // 150% monitor to the right of the primary one.
         assert_eq!(
-            corner(rect(1920, 0, 4480, 1392), 144),
+            corner(rect(1920, 0, 4480, 1392), 144, false, false),
             rect(4000, 1248, 4480, 1392)
         );
     }
@@ -263,9 +283,17 @@ mod tests {
     #[test]
     fn corner_on_a_monitor_left_of_primary() {
         assert_eq!(
-            corner(rect(-1920, 0, 0, 1040), 96),
+            corner(rect(-1920, 0, 0, 1040), 96, false, false),
             rect(-320, 944, 0, 1040)
         );
+    }
+
+    #[test]
+    fn corner_at_the_top_left_of_a_second_monitor() {
+        let work = rect(1920, 0, 4480, 1392);
+        assert_eq!(corner(work, 144, true, true), rect(1920, 0, 2400, 144));
+        assert_eq!(corner(work, 144, true, false), rect(1920, 1248, 2400, 1392));
+        assert_eq!(corner(work, 144, false, true), rect(4000, 0, 4480, 144));
     }
 
     #[test]

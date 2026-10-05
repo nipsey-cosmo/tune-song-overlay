@@ -8,7 +8,9 @@ mod engine;
 mod history;
 mod overlay;
 mod recognise;
+mod settings;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -16,9 +18,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use serde_json::json;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{App, AppHandle, Emitter, Manager};
+use tauri::{App, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use audio::windows::WindowsSource;
 use audio::{AudioSource, History};
@@ -27,6 +29,7 @@ use engine::Engine;
 use history::Songs;
 use recognise::shazam::Shazam;
 use recognise::{Recogniser, Track};
+use settings::Settings;
 
 /// Seconds of audio in a query (DESIGN.md §6).
 const QUERY_SECS: usize = 8;
@@ -35,9 +38,10 @@ const QUERY_SECS: usize = 8;
 const FRAME: Duration = Duration::from_millis(480);
 /// Frames in the mean score: about 3 s, so a short sting or sound effect isn't "music".
 const SMOOTH: usize = 6;
-/// Music plays when the mean score is this or more.
-/// ponytail: a constant until the sensitivity setting (M5). Debug builds log the score.
-const THRESHOLD: f32 = 0.5;
+/// A cover is a small JPEG. More than this is not a cover.
+const MAX_ART: usize = 2 * 1024 * 1024;
+/// The label of the app window (History, Favourites, Apps, Settings).
+const APP_WINDOW: &str = "main";
 
 /// One identify at a time. A second press while Shazam answers does nothing.
 static IDENTIFYING: AtomicBool = AtomicBool::new(false);
@@ -46,13 +50,21 @@ static MUSIC: AtomicBool = AtomicBool::new(false);
 /// A manual identify waits for its card. The open query shows it, also if the engine
 /// started that query.
 static SHOW_CARD: AtomicBool = AtomicBool::new(false);
+/// The last song that got a card. Ctrl+Alt+H flips its heart. In memory only, so the
+/// hotkey does nothing between a start and the first song.
+static LAST: Mutex<Option<Track>> = Mutex::new(None);
 
-/// Capture state shared by the tray, hotkeys and (later) commands.
+/// Capture state shared by the tray, hotkeys and commands.
 struct Capture {
     source: Mutex<WindowsSource>,
     history: Arc<History>,
-    apps: Vec<String>,
 }
+
+/// `%APPDATA%\Tune`: the song database, the settings file and the cover art.
+struct DataDir(PathBuf);
+
+/// The tray's Pause / Resume item. Ctrl+Alt+M changes its text too.
+struct PauseItem(MenuItem<tauri::Wry>);
 
 fn main() {
     if let Some(build) = audio::windows::unsupported_build() {
@@ -65,8 +77,28 @@ fn main() {
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             commands::toggle_favourite,
-            commands::set_card_rect
+            commands::set_card_rect,
+            commands::list_songs,
+            commands::remove_song,
+            commands::export_csv,
+            commands::open_search,
+            commands::list_apps,
+            commands::get_settings,
+            commands::set_settings
         ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == APP_WINDOW {
+                    // Close hides the app window. Tune stays in the tray, where Quit is.
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    // Capture must not run with no indicator (hard constraint 5). If
+                    // something closes the overlay (`taskkill` does), Tune stops.
+                    window.app_handle().exit(0);
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .map_err(anyhow::Error::from)
         .and_then(|app| start(&app).map(|()| app));
@@ -81,18 +113,33 @@ fn main() {
 fn start(app: &App) -> anyhow::Result<()> {
     // Song details only, never audio (hard constraint 4).
     let dir = app.path().data_dir()?.join("Tune");
-    std::fs::create_dir_all(&dir)?;
-    app.manage(Songs::open(&dir.join("tune.db"))?);
+    let art = dir.join("art");
+    std::fs::create_dir_all(&art)?;
+    let songs = Songs::open(&dir.join("tune.db"))?;
+    let missing_art = songs.missing_art()?;
+    app.manage(songs);
+    let settings = Settings::load(&dir.join("settings.json"));
+    overlay::set_corner(settings.corner);
+    app.manage(Mutex::new(settings));
+    // The app window can show the cover files in `art\` and no other file.
+    app.asset_protocol_scope().allow_directory(&art, false)?;
+    app.manage(DataDir(dir));
     let history = Arc::new(History::new());
     app.manage(Capture {
         source: Mutex::new(WindowsSource::new(history.clone())),
         history,
-        apps: audio::default_apps(),
     });
     app.manage(Shazam::new()?);
+    // For the cover downloads.
+    app.manage(
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?,
+    );
     app.manage(Mutex::new(Engine::default()));
     let yamnet = Yamnet::new()?;
     overlay::create(app)?;
+    app_window(app)?;
     tray(app)?;
     // Another app can own a hotkey. The tray still works, so that isn't fatal.
     if let Err(e) = hotkeys(app) {
@@ -105,7 +152,64 @@ fn start(app: &App) -> anyhow::Result<()> {
         .name("classify".into())
         .spawn(move || classify(&handle, yamnet))
         .context("couldn't start the classifier thread")?;
+    // Covers for the songs from before the cover cache (M5), and for a download that failed.
+    let handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        for (key, url) in missing_art {
+            cache_art(&handle, &key, &url).await;
+        }
+    });
     Ok(())
+}
+
+/// The app window. It starts hidden, the tray opens it, and a close hides it.
+fn app_window(app: &App) -> tauri::Result<()> {
+    WebviewWindowBuilder::new(app, APP_WINDOW, WebviewUrl::App("app.html".into()))
+        .title("Tune")
+        .inner_size(760.0, 640.0)
+        .min_inner_size(420.0, 360.0)
+        .theme(Some(tauri::Theme::Dark))
+        // The mockup's panel colour, so the window isn't white before the page loads.
+        .background_color(tauri::window::Color(0x14, 0x16, 0x1C, 0xFF))
+        .visible(false)
+        .build()?;
+    Ok(())
+}
+
+/// Shows the app window on a tab: "history", "favourites", "apps" or "settings".
+fn show_app(app: &AppHandle, tab: &str) {
+    let Some(window) = app.get_webview_window(APP_WINDOW) else {
+        return;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    let _ = app.emit_to(APP_WINDOW, "show-tab", tab);
+}
+
+fn settings(app: &AppHandle) -> Settings {
+    let settings = app.state::<Mutex<Settings>>();
+    let settings = settings.lock().unwrap_or_else(|e| e.into_inner());
+    settings.clone()
+}
+
+/// Saves new settings and puts them to work. Returns them as saved, each value in its range.
+fn apply_settings(app: &AppHandle, new: Settings) -> anyhow::Result<Settings> {
+    let new = new.checked();
+    let old = {
+        let state = app.state::<Mutex<Settings>>();
+        let mut current = state.lock().unwrap_or_else(|e| e.into_inner());
+        new.save(&app.state::<DataDir>().0.join("settings.json"))?;
+        std::mem::replace(&mut *current, new.clone())
+    };
+    overlay::set_corner(new.corner);
+    if new.selection() != old.selection() && !overlay::is_paused() {
+        // Starts capture again, with the new apps.
+        set_paused(app, false);
+    }
+    // The overlay reads the corner and the card time.
+    let _ = app.emit("settings-changed", &new);
+    Ok(new)
 }
 
 /// The classifier worker: scores the newest audio twice a second, and starts an identify
@@ -133,7 +237,7 @@ fn classify(app: &AppHandle, mut yamnet: Yamnet) {
             scores[SMOOTH - 1] = score;
         }
         let mean = scores.iter().sum::<f32>() / SMOOTH as f32;
-        let music = mean >= THRESHOLD;
+        let music = mean >= 1.0 - settings(app).sensitivity;
         if MUSIC.swap(music, Ordering::Relaxed) != music {
             #[cfg(debug_assertions)]
             eprintln!("classify: music {music} (score {mean:.2})");
@@ -164,6 +268,22 @@ fn emit_state(app: &AppHandle) {
         "listening"
     };
     let _ = app.emit("state-changed", state);
+    tooltip(
+        app,
+        if state == "music" {
+            "hearing music"
+        } else {
+            state
+        },
+    );
+}
+
+/// The tray's tooltip says what Tune does now.
+/// ponytail: one tray icon for all states. An icon for each state needs icon files.
+fn tooltip(app: &AppHandle, state: &str) {
+    if let Some(tray) = app.tray_by_id("tune") {
+        let _ = tray.set_tooltip(Some(format!("Tune: {state}")));
+    }
 }
 
 /// Unix time in ms, as the `songs` table keeps it.
@@ -198,12 +318,22 @@ fn set_paused(app: &AppHandle, paused: bool) {
     if paused {
         source.stop();
         overlay::set_paused(app, true);
+        tooltip(app, "paused");
     } else {
         overlay::set_paused(app, false);
-        if let Err(e) = source.start(&cap.apps) {
+        if let Err(e) = source.start(&settings(app).selection()) {
             eprintln!("capture: couldn't start: {e}");
         }
+        emit_state(app);
     }
+}
+
+/// The tray's Pause / Resume item and Ctrl+Alt+M.
+fn toggle_pause(app: &AppHandle) {
+    let paused = !overlay::is_paused();
+    set_paused(app, paused);
+    let item = &app.state::<PauseItem>().0;
+    let _ = item.set_text(if paused { "Resume" } else { "Pause" });
 }
 
 fn log_apps(app: &AppHandle) {
@@ -216,7 +346,7 @@ fn log_apps(app: &AppHandle) {
                 .map(|a| format!("{}{}", a.exe, if a.playing { " (playing)" } else { "" }))
                 .collect();
             eprintln!("audio apps: {}", list.join(", "));
-            eprintln!("capturing: {}", cap.apps.join(", "));
+            eprintln!("capturing: {:?}", settings(app).selection());
         }
         Err(e) => eprintln!("audio apps: couldn't list: {e}"),
     }
@@ -225,11 +355,13 @@ fn log_apps(app: &AppHandle) {
 /// The first selected app that plays audio now: the best guess at where a song comes from.
 /// ponytail: the mixer adds the streams together, so two apps that play at the same time
 /// can't be told apart. Per-stream levels would fix that.
-fn playing_app(cap: &Capture) -> Option<String> {
+fn playing_app(app: &AppHandle) -> Option<String> {
+    let selection = settings(app).selection();
+    let cap = app.state::<Capture>();
     let source = cap.source.lock().unwrap_or_else(|e| e.into_inner());
     let apps = source.list_apps().ok()?;
     apps.into_iter()
-        .find(|a| a.playing && cap.apps.contains(&a.exe))
+        .find(|a| a.playing && selection.wants(&a.exe))
         .map(|a| a.exe)
 }
 
@@ -246,7 +378,7 @@ fn identify_now(app: &AppHandle, manual: bool) {
     }
     let cap = app.state::<Capture>();
     let samples = cap.history.last(QUERY_SECS);
-    let source_app = playing_app(&cap);
+    let source_app = playing_app(app);
     let shazam = app.state::<Shazam>().inner().clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -308,6 +440,17 @@ fn found(app: &AppHandle, track: &Track, source_app: Option<&str>) {
             eprintln!("history: couldn't save the song: {e}");
             false
         });
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(track.clone());
+    show_card(app, track, favourite);
+    // The app window loads its list again, and the row of this song flashes.
+    let _ = app.emit("songs-changed", &track.key);
+    if let Some(url) = track.art_url.clone() {
+        let (app, key) = (app.clone(), track.key.clone());
+        tauri::async_runtime::spawn(async move { cache_art(&app, &key, &url).await });
+    }
+}
+
+fn show_card(app: &AppHandle, track: &Track, favourite: bool) {
     let card = json!({
         "key": track.key,
         "title": track.title,
@@ -317,26 +460,85 @@ fn found(app: &AppHandle, track: &Track, source_app: Option<&str>) {
     let _ = app.emit("track-identified", card);
 }
 
-/// M2 tray: Pause/Resume, Identify now and Quit. History, Favourites and Settings
-/// arrive with the milestones that make them do something.
+/// Ctrl+Alt+H: flips the heart of the last song, and shows its card again so the new
+/// heart is visible (DESIGN.md §3.2).
+fn heart_last(app: &AppHandle) {
+    let Some(track) = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        eprintln!("heart: no song found yet");
+        return;
+    };
+    match app.state::<Songs>().toggle_favourite(&track.key, now_ms()) {
+        Ok(favourite) => {
+            show_card(app, &track, favourite);
+            let _ = app.emit("songs-changed", ());
+        }
+        // The user removed the song from the history.
+        Err(e) => eprintln!("heart: \"{}\": {e}", track.title),
+    }
+}
+
+/// Saves a song's cover in `art\` and puts the path in the song's row (DESIGN.md §5.6).
+/// The URL comes from Shazam's reply, and the request carries no audio.
+async fn cache_art(app: &AppHandle, key: &str, url: &str) {
+    match download_art(app, key, url).await {
+        Ok(()) => {
+            let _ = app.emit("songs-changed", ());
+        }
+        Err(e) => eprintln!("art: no cover for {key}: {e:#}"),
+    }
+}
+
+async fn download_art(app: &AppHandle, key: &str, url: &str) -> anyhow::Result<()> {
+    // The key comes from the network too: only letters and digits go into the file name.
+    let name: String = key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let dir = app.state::<DataDir>().0.join("art");
+    let path = dir.join(format!("{name}.jpg"));
+    if !path.exists() {
+        anyhow::ensure!(url.starts_with("https://"), "the URL is not https");
+        let http = app.state::<reqwest::Client>().inner().clone();
+        let reply = http.get(url).send().await?.error_for_status()?;
+        let kind = reply.headers().get(reqwest::header::CONTENT_TYPE);
+        let image = kind.is_some_and(|k| k.as_bytes().starts_with(b"image/"));
+        anyhow::ensure!(image, "the reply is not an image");
+        let bytes = reply.bytes().await?;
+        anyhow::ensure!(bytes.len() <= MAX_ART, "the image is too large");
+        std::fs::write(&path, &bytes)?;
+    }
+    app.state::<Songs>().set_art(key, &path.to_string_lossy())?;
+    Ok(())
+}
+
+/// The tray menu (DESIGN.md §3.6).
 fn tray(app: &App) -> tauri::Result<()> {
-    let pause = MenuItem::with_id(app, "pause", "Pause", true, None::<&str>)?;
-    let identify = MenuItem::with_id(app, "identify", "Identify now", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&pause, &identify, &quit])?;
+    let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
+    let pause = item("pause", "Pause")?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &pause,
+            &item("identify", "Identify now")?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("history", "History")?,
+            &item("favourites", "Favourites")?,
+            &item("settings", "Settings")?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("quit", "Quit")?,
+        ],
+    )?;
+    app.manage(PauseItem(pause));
 
     let mut tray = TrayIconBuilder::with_id("tune")
         .tooltip("Tune")
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .on_menu_event(move |app, event| match event.id.as_ref() {
-            "pause" => {
-                let paused = !overlay::is_paused();
-                set_paused(app, paused);
-                let _ = pause.set_text(if paused { "Resume" } else { "Pause" });
-            }
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "pause" => toggle_pause(app),
             "identify" => identify_now(app, true),
             "quit" => app.exit(0),
+            tab @ ("history" | "favourites" | "settings") => show_app(app, tab),
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
@@ -346,30 +548,33 @@ fn tray(app: &App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Ctrl+Alt+I identifies the song now. Debug builds only: Ctrl+Alt+D writes the last 10 s
-/// of captured audio to a WAV in %TEMP%, and Ctrl+Alt+T shows a test card.
+/// Ctrl+Alt+I identifies the song now, Ctrl+Alt+H flips the heart of the last song and
+/// Ctrl+Alt+M pauses. Debug builds only: Ctrl+Alt+D writes the last 10 s of captured audio
+/// to a WAV in %TEMP%, and Ctrl+Alt+T shows a test card.
 fn hotkeys(app: &App) -> anyhow::Result<()> {
-    use tauri_plugin_global_shortcut::{Builder, Code, Modifiers, Shortcut, ShortcutState};
+    use tauri_plugin_global_shortcut::{
+        Builder, Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+    };
 
-    let mods = Some(Modifiers::CONTROL | Modifiers::ALT);
-    let identify = Shortcut::new(mods, Code::KeyI);
-    let builder = Builder::new().with_shortcut(identify)?;
+    let key = |code| Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), code);
+    let (identify, heart, pause) = (key(Code::KeyI), key(Code::KeyH), key(Code::KeyM));
     #[cfg(debug_assertions)]
-    let (dump, test_card) = (
-        Shortcut::new(mods, Code::KeyD),
-        Shortcut::new(mods, Code::KeyT),
-    );
-    #[cfg(debug_assertions)]
-    let builder = builder.with_shortcuts([dump, test_card])?;
+    let (dump, test_card) = (key(Code::KeyD), key(Code::KeyT));
 
     app.handle().plugin(
-        builder
+        Builder::new()
             .with_handler(move |app, shortcut, event| {
                 if event.state() != ShortcutState::Pressed {
                     return;
                 }
                 if shortcut == &identify {
                     identify_now(app, true);
+                }
+                if shortcut == &heart {
+                    heart_last(app);
+                }
+                if shortcut == &pause {
+                    toggle_pause(app);
                 }
                 #[cfg(debug_assertions)]
                 if shortcut == &dump {
@@ -382,6 +587,16 @@ fn hotkeys(app: &App) -> anyhow::Result<()> {
             })
             .build(),
     )?;
+    #[allow(unused_mut)]
+    let mut keys = vec![identify, heart, pause];
+    #[cfg(debug_assertions)]
+    keys.extend([dump, test_card]);
+    // One at a time: a hotkey that another app owns must not take the others with it.
+    for key in keys {
+        if let Err(e) = app.global_shortcut().register(key) {
+            eprintln!("hotkeys: couldn't register {key}: {e}");
+        }
+    }
     Ok(())
 }
 
