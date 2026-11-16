@@ -29,8 +29,13 @@ export type Settings = {
   sensitivity: number;
   card_secs: number;
   corner: "bottom-right" | "bottom-left" | "top-right" | "top-left";
+  /** Hotkeys as text, for example "Ctrl+Alt+I". */
+  key_identify: string;
+  key_heart: string;
+  key_pause: string;
 };
-export type Save = (change: Partial<Settings>) => void;
+/** Rejects with Rust's reason if Tune did not take the change. */
+export type Save = (change: Partial<Settings>) => Promise<void>;
 type Songs = { songs: Song[]; total: number; favourites: number };
 type Tab = "history" | "favourites" | "apps" | "settings";
 
@@ -89,10 +94,17 @@ export function App() {
   }, []);
 
   const save: Save = (change) => {
-    if (!settings) return;
+    if (!settings) return Promise.resolve();
     const next = { ...settings, ...change };
     setSettings(next);
-    void invoke("set_settings", { settings: next });
+    return invoke("set_settings", { settings: next }).then(
+      () => undefined,
+      (error) => {
+        // Rust kept the old settings (a hotkey that is not free), so the window does too.
+        setSettings(settings);
+        throw error;
+      },
+    );
   };
 
   const favourites = list.songs.filter((song) => song.favourite);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Save, Settings } from "./App";
 
@@ -9,17 +9,46 @@ const CORNERS = [
   ["top-left", "Top left"],
 ] as const;
 
-/** ponytail: the hotkeys are fixed. A key-capture field and a new registration if one
- * of them is in the way of a different app. */
 const HOTKEYS = [
-  ["I", "Identify the song now"],
-  ["H", "Heart the last song"],
-  ["M", "Pause or resume"],
-];
+  ["key_identify", "Identify the song now"],
+  ["key_heart", "Heart the last song"],
+  ["key_pause", "Pause or resume"],
+] as const;
+
+/** The text of a key press ("Ctrl+Alt+M"), or null if Tune can't use it as a hotkey.
+ * ponytail: letters, digits and F keys only. Add more key names if a user needs one. */
+function hotkeyText(e: React.KeyboardEvent): string | null {
+  const key = /^(?:Key|Digit)?([A-Z0-9]|F\d{1,2})$/.exec(e.code)?.[1];
+  // Rust has the same rule: a hotkey with no Ctrl and no Alt takes a plain key from all apps.
+  if (!key || !(e.ctrlKey || e.altKey)) return null;
+  return [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", key]
+    .filter(Boolean)
+    .join("+");
+}
 
 export function SettingsTab({ settings, save }: { settings: Settings; save: Save }) {
   // The path of the CSV file, or why the export failed.
   const [exported, setExported] = useState("");
+  // The hotkey that waits for a key press.
+  const [recording, setRecording] = useState<string | null>(null);
+  // Why Tune did not take the last hotkey.
+  const [refused, setRefused] = useState("");
+  // The hotkeys that a different app owns.
+  const [dead, setDead] = useState<string[]>([]);
+  const { key_identify, key_heart, key_pause } = settings;
+  useEffect(() => {
+    void invoke<string[]>("dead_hotkeys").then(setDead);
+  }, [key_identify, key_heart, key_pause]);
+
+  const record = (field: (typeof HOTKEYS)[number][0], e: React.KeyboardEvent) => {
+    e.preventDefault();
+    if (e.key === "Escape") return setRecording(null);
+    const text = hotkeyText(e);
+    if (!text) return;
+    setRecording(null);
+    setRefused("");
+    if (text !== settings[field]) save({ [field]: text }).catch((error) => setRefused(`${error}`));
+  };
 
   return (
     <div className="settings">
@@ -66,11 +95,35 @@ export function SettingsTab({ settings, save }: { settings: Settings; save: Save
         <output>{Math.round(settings.sensitivity * 100)}%</output>
       </label>
       <div className="field">
-        <span>Hotkeys</span>
+        <span>
+          Hotkeys
+          <small role="status">
+            {refused || "Click a hotkey, then press the new keys (with Ctrl or Alt)"}
+          </small>
+        </span>
         <ul className="hotkeys">
-          {HOTKEYS.map(([key, text]) => (
-            <li key={key}>
-              <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>{key}</kbd> {text}
+          {HOTKEYS.map(([field, text]) => (
+            <li key={field}>
+              <button
+                className="btn hotkey"
+                aria-label={`${text}: ${settings[field]}. Change`}
+                onClick={() => setRecording(field)}
+                onKeyDown={(e) => recording === field && record(field, e)}
+                onBlur={() => setRecording(null)}
+              >
+                {recording === field
+                  ? "Press keys…"
+                  : settings[field].split("+").map((part, i) => (
+                      <span key={part}>
+                        {i > 0 && "+"}
+                        <kbd>{part}</kbd>
+                      </span>
+                    ))}
+              </button>{" "}
+              {text}
+              {dead.includes(settings[field]) && (
+                <small className="dead">A different app uses this hotkey</small>
+              )}
             </li>
           ))}
         </ul>
