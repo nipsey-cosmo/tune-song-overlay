@@ -176,7 +176,8 @@ mark {
 .row:first-child {
   border-top: 0;
 }
-.row:hover {
+.row:hover,
+.row.playing {
   background: var(--panel-2);
 }
 .art {
@@ -273,6 +274,64 @@ mark {
   color: var(--ink);
   opacity: 0.8;
 }
+.acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+/* The clip control (M5.5). A song with no clip has `.slot`, so the hearts stay in line. */
+.play,
+.slot {
+  width: 30px;
+  height: 30px;
+}
+.play {
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: none;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  color: var(--muted);
+  transition:
+    color 0.15s,
+    background 0.15s;
+}
+.play:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.play[aria-pressed="true"] {
+  color: var(--accent);
+}
+.play .glyph {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+  display: block;
+}
+/* The progress of the clip. It starts at the top. */
+.ring {
+  position: absolute;
+  inset: 1px;
+  width: 28px;
+  height: 28px;
+  transform: rotate(-90deg);
+}
+.ring circle {
+  fill: none;
+  stroke-width: 2;
+}
+.ring .track {
+  stroke: rgba(255, 255, 255, 0.26);
+}
+.ring .bar {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-dashoffset: 1;
+}
 .heart {
   background: none;
   border: 0;
@@ -352,9 +411,18 @@ mark {
     background: transparent;
   }
 }
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+/* With reduced motion the ring still moves, because it is information. It does not fade in. */
 @media (prefers-reduced-motion: no-preference) {
   .row.new {
     animation: flash 1.4s ease-out;
+  }
+  .ring {
+    animation: appear 0.15s;
   }
 }
 
@@ -548,7 +616,7 @@ kbd {
     display: inline;
     margin-left: 8px;
   }
-  .row .heart {
+  .row .acts {
     grid-row: 1 / 3;
     grid-column: 3;
   }

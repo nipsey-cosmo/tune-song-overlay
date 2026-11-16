@@ -92,6 +92,8 @@ fn main() {
                     // Close hides the app window. Tune stays in the tray, where Quit is.
                     api.prevent_close();
                     let _ = window.hide();
+                    // The page stops its song clip: a hidden window must not play.
+                    let _ = window.emit("app-hidden", ());
                 } else {
                     // Capture must not run with no indicator (hard constraint 5). If
                     // something closes the overlay (`taskkill` does), Tune stops.
@@ -610,6 +612,7 @@ fn test_track() -> Track {
         artist: "Tune debug build".into(),
         album: None,
         art_url: None,
+        preview_url: None,
     }
 }
 

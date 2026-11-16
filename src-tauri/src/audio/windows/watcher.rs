@@ -71,6 +71,7 @@ fn rescan(apps: &Selection, streams: &mut Vec<Stream>) {
             }
         },
     };
+    let roots = outside_tree(&procs, roots, std::process::id());
     streams.retain(|s| {
         let keep = !s.finished() && roots.iter().any(|r| r.pid == s.pid);
         if !keep {
@@ -146,6 +147,25 @@ fn ancestors<'a>(procs: &'a [Proc], p: &'a Proc) -> impl Iterator<Item = &'a Pro
     })
     .skip(1)
     .take(DEPTH)
+}
+
+/// `p` is the process `top`, or a process below it.
+pub fn within(procs: &[Proc], p: &Proc, top: u32) -> bool {
+    p.pid == top || ancestors(procs, p).any(|a| a.pid == top)
+}
+
+/// Tune must not hear itself: the app window plays song clips from Tune's own WebView2
+/// processes (M5.5). `own` is Tune's process ID. This leaves out a root in Tune's process
+/// tree, and a root above Tune, because a stream takes the whole tree below its root.
+/// ponytail: trusts the parent process IDs, as `except_roots` does. Windows uses an ID
+/// again after a process ends, so an app whose dead parent had Tune's ID looks like
+/// Tune's child and gets no capture. Compare the process start times if that shows up.
+pub fn outside_tree<'a>(procs: &'a [Proc], roots: Vec<&'a Proc>, own: u32) -> Vec<&'a Proc> {
+    let tune = procs.iter().find(|p| p.pid == own);
+    roots
+        .into_iter()
+        .filter(|r| !within(procs, r, own) && !tune.is_some_and(|t| within(procs, t, r.pid)))
+        .collect()
 }
 
 /// What to capture in "All apps except": the top process of each app that has an audio
@@ -251,6 +271,34 @@ mod tests {
         assert_eq!(except(&procs, &[1], &excluded), [] as [u32; 0]);
         // No excluded app runs: Explorer still loses to the app below it.
         assert_eq!(except(&procs[..2], &[1, 10], &excluded), [10]);
+    }
+
+    #[test]
+    fn tune_never_captures_its_own_process_tree() {
+        let procs = [
+            proc(1, 0, "explorer.exe"),
+            proc(10, 1, "chrome.exe"),
+            proc(70, 1, "tune.exe"),
+            proc(71, 70, "msedgewebview2.exe"), // Tune's WebView2
+            proc(72, 71, "msedgewebview2.exe"), // plays the clip
+            proc(80, 1, "outlook.exe"),
+            proc(81, 80, "msedgewebview2.exe"), // a different app's WebView2
+        ];
+        let pids = |roots: Vec<&Proc>| -> Vec<u32> {
+            let roots = outside_tree(&procs, roots, 70);
+            roots.iter().map(|p| p.pid).collect()
+        };
+
+        // "Only these apps", with WebView2 ticked.
+        let only = ["chrome.exe".to_string(), "msedgewebview2.exe".to_string()];
+        assert_eq!(pids(roots(&procs, &only)), [10, 81]);
+        // "All apps except": the clip has an audio session.
+        assert_eq!(pids(except_roots(&procs, &[10, 72, 81], &[])), [10, 81]);
+        // Tune itself is not a target, and Explorer's tree has Tune in it.
+        assert_eq!(pids(vec![&procs[0], &procs[2], &procs[1]]), [10]);
+        // Tune isn't in the list (a test with a different process ID): nothing changes.
+        let all: Vec<&Proc> = procs.iter().collect();
+        assert_eq!(outside_tree(&procs, all, 999).len(), procs.len());
     }
 
     #[test]

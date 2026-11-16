@@ -12,7 +12,8 @@ use crate::recognise::Track;
 pub const DUPLICATE_MS: i64 = 10 * 60 * 1000;
 
 /// One entry per schema version. Add a new entry to change the schema; never edit an old one.
-const MIGRATIONS: [&str; 1] = ["
+const MIGRATIONS: [&str; 2] = [
+    "
     CREATE TABLE songs (
       track_key        TEXT PRIMARY KEY,
       title            TEXT NOT NULL,
@@ -30,7 +31,11 @@ const MIGRATIONS: [&str; 1] = ["
     CREATE INDEX idx_songs_last  ON songs(last_found_at);
     CREATE INDEX idx_songs_first ON songs(first_found_at);
     CREATE INDEX idx_songs_times ON songs(times_found);
-"];
+",
+    "
+    ALTER TABLE songs ADD COLUMN preview_url TEXT;
+",
+];
 
 pub struct Songs(Mutex<Connection>);
 
@@ -84,6 +89,13 @@ impl Songs {
                 DUPLICATE_MS
             ],
         )?;
+        // Not under the 10-minute rule: each sighting gives the clip URL again. So a song
+        // from before M5.5 gets its clip, and a URL that Apple moved is replaced. A
+        // sighting with no URL keeps the old one.
+        conn.execute(
+            "UPDATE songs SET preview_url = coalesce(?2, preview_url) WHERE track_key = ?1",
+            params![track.key, track.preview_url],
+        )?;
         conn.query_row(
             "SELECT favourited_at IS NOT NULL FROM songs WHERE track_key = ?1",
             [&track.key],
@@ -120,7 +132,8 @@ impl Songs {
         let songs = conn
             .prepare(&format!(
                 "SELECT track_key, title, artist, album, art_path, last_source_app,
-                        first_found_at, last_found_at, times_found, favourited_at IS NOT NULL
+                        first_found_at, last_found_at, times_found, favourited_at IS NOT NULL,
+                        preview_url
                  FROM songs
                  WHERE ?1 = '' OR instr(lower(title), lower(?1)) OR instr(lower(artist), lower(?1))
                     OR instr(lower(album), lower(?1)) OR instr(lower(last_source_app), lower(?1))
@@ -138,6 +151,7 @@ impl Songs {
                     last_found_at: r.get(7)?,
                     times_found: r.get(8)?,
                     favourite: r.get(9)?,
+                    preview: r.get(10)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -218,6 +232,8 @@ pub struct Song {
     pub last_found_at: i64,
     pub times_found: i64,
     pub favourite: bool,
+    /// The URL of Apple's clip of the song.
+    pub preview: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -260,7 +276,19 @@ mod tests {
             artist: "Kevin MacLeod".into(),
             album: None,
             art_url: Some("https://example.com/art.jpg".into()),
+            preview_url: None,
         }
+    }
+
+    fn with_clip(url: &str) -> Track {
+        Track {
+            preview_url: Some(url.into()),
+            ..track()
+        }
+    }
+
+    fn clip(songs: &Songs) -> Option<String> {
+        songs.list("", "last").unwrap().songs[0].preview.clone()
     }
 
     /// (first_found_at, last_found_at, last_source_app, times_found)
@@ -311,6 +339,7 @@ mod tests {
             artist: artist.into(),
             album: album.map(String::from),
             art_url: None,
+            preview_url: None,
         };
         let dreams = song("1", "Dreams", "Fleetwood Mac", Some("Rumours"));
         let heroes = song("2", "Heroes", "David Bowie", None);
@@ -401,6 +430,47 @@ mod tests {
         assert!(lines[1].ends_with(",2,no"));
         assert!(lines[2].starts_with("\"'=Tiny, \"\"Dancer\"\"\",elton john,Madman,,"));
         assert!(lines[2].ends_with(",1,yes"));
+    }
+
+    #[test]
+    fn each_sighting_renews_the_clip_and_the_count_keeps_its_ten_minutes() {
+        let songs = songs();
+        songs.found(&with_clip("https://a/1.m4a"), None, 0).unwrap();
+        assert_eq!(clip(&songs).as_deref(), Some("https://a/1.m4a"));
+
+        // Inside the 10 minutes: the new URL goes in, and the row doesn't change.
+        songs
+            .found(&with_clip("https://a/2.m4a"), None, MIN)
+            .unwrap();
+        assert_eq!(clip(&songs).as_deref(), Some("https://a/2.m4a"));
+        assert_eq!(row(&songs), (0, 0, None, 1));
+
+        // A sighting with no clip keeps the old URL.
+        songs.found(&track(), None, 20 * MIN).unwrap();
+        assert_eq!(clip(&songs).as_deref(), Some("https://a/2.m4a"));
+        assert_eq!(row(&songs).3, 2);
+    }
+
+    #[test]
+    fn a_database_from_before_the_clips_gets_the_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute(
+            "INSERT INTO songs (track_key, title, artist, first_found_at, last_found_at)
+             VALUES ('40333609', 'Sneaky Snitch', 'Kevin MacLeod', 0, 0)",
+            [],
+        )
+        .unwrap();
+
+        let songs = Songs::new(conn).unwrap();
+        assert_eq!(clip(&songs), None);
+        // The old row gets its clip when Tune finds the song again.
+        songs
+            .found(&with_clip("https://a/1.m4a"), None, MIN)
+            .unwrap();
+        assert_eq!(clip(&songs).as_deref(), Some("https://a/1.m4a"));
+        assert_eq!(row(&songs).3, 1);
     }
 
     #[test]

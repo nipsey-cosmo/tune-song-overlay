@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Apps } from "./Apps";
 import { SettingsTab } from "./Settings";
 import { SongList } from "./SongList";
+import { usePreview } from "./usePreview";
 
 export type Song = {
   key: string;
@@ -17,6 +18,8 @@ export type Song = {
   last_found_at: number;
   times_found: number;
   favourite: boolean;
+  /** The URL of Apple's clip of the song. */
+  preview: string | null;
 };
 /** `settings.json`, as Rust keeps it. */
 export type Settings = {
@@ -93,6 +96,9 @@ export function App() {
   };
 
   const favourites = list.songs.filter((song) => song.favourite);
+  // The songs on the screen: none on the Apps and Settings tabs.
+  const shown = tab === "history" ? list.songs : tab === "favourites" ? favourites : [];
+  const preview = usePreview(shown);
   const count = (shown: number, all: number) => (query ? `${shown}/${all}` : all);
   const none = query ? `No songs match “${query}”.` : null;
   const tabs: [Tab, string, (string | number)?][] = [
@@ -165,6 +171,7 @@ export function App() {
               query={query}
               first={sort === "first"}
               fresh={fresh}
+              preview={preview}
               empty={none ?? "No songs found yet."}
             />
           </>
@@ -180,6 +187,7 @@ export function App() {
               query={query}
               first={sort === "first"}
               fresh={fresh}
+              preview={preview}
               empty={none ?? "No favourites yet. Click ♡ on a song card to save it here."}
             />
           </>
