@@ -21,9 +21,23 @@ function hotkeyText(e: React.KeyboardEvent): string | null {
   const key = /^(?:Key|Digit)?([A-Z0-9]|F\d{1,2})$/.exec(e.code)?.[1];
   // Rust has the same rule: a hotkey with no Ctrl and no Alt takes a plain key from all apps.
   if (!key || !(e.ctrlKey || e.altKey)) return null;
-  return [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", key]
-    .filter(Boolean)
-    .join("+");
+  return [...modifiers(e), key].join("+");
+}
+
+/** The modifier keys that are down. */
+function modifiers(e: React.KeyboardEvent): string[] {
+  return [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift"].filter(
+    (name): name is string => !!name,
+  );
+}
+
+function Keys({ parts }: { parts: string[] }) {
+  return parts.map((part, i) => (
+    <span key={part}>
+      {i > 0 && "+"}
+      <kbd>{part}</kbd>
+    </span>
+  ));
 }
 
 export function SettingsTab({ settings, save }: { settings: Settings; save: Save }) {
@@ -31,6 +45,8 @@ export function SettingsTab({ settings, save }: { settings: Settings; save: Save
   const [exported, setExported] = useState("");
   // The hotkey that waits for a key press.
   const [recording, setRecording] = useState<string | null>(null);
+  // The modifier keys that are down while a hotkey waits, so the user sees each key.
+  const [held, setHeld] = useState<string[]>([]);
   // Why Tune did not take the last hotkey.
   const [refused, setRefused] = useState("");
   // The hotkeys that a different app owns.
@@ -43,6 +59,7 @@ export function SettingsTab({ settings, save }: { settings: Settings; save: Save
   const record = (field: (typeof HOTKEYS)[number][0], e: React.KeyboardEvent) => {
     e.preventDefault();
     if (e.key === "Escape") return setRecording(null);
+    setHeld(modifiers(e));
     const text = hotkeyText(e);
     if (!text) return;
     setRecording(null);
@@ -107,18 +124,21 @@ export function SettingsTab({ settings, save }: { settings: Settings; save: Save
               <button
                 className="btn hotkey"
                 aria-label={`${text}: ${settings[field]}. Change`}
-                onClick={() => setRecording(field)}
+                onClick={() => {
+                  setRecording(field);
+                  setHeld([]);
+                }}
                 onKeyDown={(e) => recording === field && record(field, e)}
+                onKeyUp={(e) => recording === field && setHeld(modifiers(e))}
                 onBlur={() => setRecording(null)}
               >
-                {recording === field
-                  ? "Press keys…"
-                  : settings[field].split("+").map((part, i) => (
-                      <span key={part}>
-                        {i > 0 && "+"}
-                        <kbd>{part}</kbd>
-                      </span>
-                    ))}
+                {recording !== field ? (
+                  <Keys parts={settings[field].split("+")} />
+                ) : held.length ? (
+                  <Keys parts={[...held, "…"]} />
+                ) : (
+                  "Press keys…"
+                )}
               </button>{" "}
               {text}
               {dead.includes(settings[field]) && (
