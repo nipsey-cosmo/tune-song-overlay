@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
 
 use crate::audio::{Selection, CALL_APPS, DEFAULT_APPS};
 
@@ -36,6 +37,19 @@ pub struct Settings {
     /// How long the song card stays.
     pub card_secs: u32,
     pub corner: Corner,
+    /// The three hotkeys, as text that `hotkey` reads ("Ctrl+Alt+I").
+    pub key_identify: String,
+    pub key_heart: String,
+    pub key_pause: String,
+}
+
+/// A hotkey from its text. `None` if the text is not a key, or if it has no Ctrl and no
+/// Alt: a global hotkey on a plain key would take that key away from all other apps.
+pub fn hotkey(text: &str) -> Option<Shortcut> {
+    let key: Shortcut = text.parse().ok()?;
+    key.mods
+        .intersects(Modifiers::CONTROL | Modifiers::ALT)
+        .then_some(key)
 }
 
 impl Default for Settings {
@@ -47,6 +61,9 @@ impl Default for Settings {
             sensitivity: 0.5,
             card_secs: 6,
             corner: Corner::BottomRight,
+            key_identify: "Ctrl+Alt+I".into(),
+            key_heart: "Ctrl+Alt+H".into(),
+            key_pause: "Ctrl+Alt+M".into(),
         }
     }
 }
@@ -92,7 +109,24 @@ impl Settings {
             0.5
         };
         self.card_secs = self.card_secs.clamp(2, 30);
+        // ponytail: two hotkeys with the same text stay as they are. The second one does
+        // not register, and the log and the Settings tab say so.
+        let default = Self::default();
+        for (key, default) in [
+            (&mut self.key_identify, default.key_identify),
+            (&mut self.key_heart, default.key_heart),
+            (&mut self.key_pause, default.key_pause),
+        ] {
+            if hotkey(key).is_none() {
+                *key = default;
+            }
+        }
         self
+    }
+
+    /// The hotkeys in a fixed order: identify, heart, pause.
+    pub fn keys(&self) -> [&str; 3] {
+        [&self.key_identify, &self.key_heart, &self.key_pause]
     }
 
     pub fn selection(&self) -> Selection {
@@ -124,6 +158,29 @@ mod tests {
         assert_eq!(s.only, Settings::default().only);
         // The defaults are in range and in order already.
         assert_eq!(Settings::default().checked(), Settings::default());
+    }
+
+    #[test]
+    fn a_hotkey_that_is_not_valid_gets_its_default() {
+        // A file from before the hotkey fields has the default keys.
+        let old: Settings = serde_json::from_str(r#"{ "card_secs": 9 }"#).unwrap();
+        assert_eq!(
+            old.checked().keys(),
+            ["Ctrl+Alt+I", "Ctrl+Alt+H", "Ctrl+Alt+M"]
+        );
+
+        let s: Settings = serde_json::from_str(
+            r#"{ "key_identify": "Ctrl+Shift+F9", "key_heart": "not a key", "key_pause": "M" }"#,
+        )
+        .unwrap();
+        // "M" has no Ctrl and no Alt, so it would take the M key from all apps.
+        assert_eq!(
+            s.checked().keys(),
+            ["Ctrl+Shift+F9", "Ctrl+Alt+H", "Ctrl+Alt+M"]
+        );
+        assert!(hotkey("Shift+M").is_none());
+        // The same key in two spellings is one hotkey.
+        assert_eq!(hotkey("Ctrl+Alt+M"), hotkey("alt+control+KeyM"));
     }
 
     #[test]

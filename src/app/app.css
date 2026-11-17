@@ -590,6 +590,13 @@ kbd {
   font-size: 13px;
   color: var(--muted);
 }
+.hotkey {
+  min-width: 9.5em;
+  padding: 4px 8px;
+}
+.hotkeys .dead {
+  color: var(--warn);
+}
 
 @media (max-width: 560px) {
   .row {

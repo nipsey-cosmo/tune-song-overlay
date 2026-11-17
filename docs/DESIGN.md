@@ -126,7 +126,8 @@ Apps are matched by executable name (e.g. `chrome.exe`). Show a "Playing now" ma
 - **Tray menu:** Pause / Resume · Identify now · History · Favourites · Settings · Quit. The tray icon mirrors the listening state.
 - **Settings:** card duration, corner position, sensitivity, hotkeys (`Ctrl+Alt+M` pause, `Ctrl+Alt+I` identify now, `Ctrl+Alt+H` heart last match), start with Windows.
 - **As built (M5):** card time (2 to 15 s), corner (four choices) and sensitivity (0.2 to 0.8; music plays when the mean score is `1 - sensitivity` or more, so the default 0.5 is M4's threshold). The tray's tooltip says the state ("Tune: listening"); there is one tray icon for all states.
-- **Decision (M5): the hotkeys are fixed.** The Settings tab lists them. Each hotkey registers on its own, so a hotkey that a different app owns does not stop the others. "Start with Windows" arrives in M6 with autostart.
+- **Decision (M5, replaced): the hotkeys are fixed.** Each hotkey registers on its own, so a hotkey that a different app owns does not stop the others. "Start with Windows" arrives in M6 with autostart.
+- **Decision (2026-11-16): the user can change the three hotkeys.** `settings.json` keeps them as text (`key_identify`, `key_heart`, `key_pause`; the defaults are the keys above). In the Settings tab, a click on a hotkey and then a key press sets a new one. A hotkey needs Ctrl or Alt, and the key is a letter, a digit or an F key. Tune registers the new hotkey before it saves: if a different app owns that hotkey, the old one stays and the tab says why. The tab also marks a hotkey that did not register at the start. The two debug hotkeys stay fixed.
 
 ---
 
@@ -409,7 +410,7 @@ Build **one milestone at a time**. Each ends with a manual check that the user r
 | Accuracy with music under dialogue | High | Prefer longer clips when the speech score is high; retry once with a fresh clip before backing off. |
 | Calls inside a selected browser | Medium | Capture is per app, so a Meet tab in Chrome would be captured. Document it; consider auto-pausing when the browser uses the mic. |
 | A call app that a selected browser starts | Medium | Not checked on a real PC. A stream takes the browser's whole process tree. If a link in the browser starts Zoom or Teams as a child process, the call is in that tree. "All apps except" already leaves such a tree out (M5). "Only these apps" does not: the same check there would stop the browser's capture while the call app runs. Decide before M6. |
-| A hotkey belongs to a different app | Low | Seen in M5: `Ctrl+Alt+M` was taken on the dev PC. Tune logs it and the tray's Pause works. Hotkeys that the user can change would fix it. |
+| A hotkey belongs to a different app | Low | Seen in M5: `Ctrl+Alt+M` was taken on the dev PC. Tune logs it and the tray's Pause works. Since 2026-11-16 the Settings tab marks that hotkey and the user can set a different one. |
 | A reused process ID makes an app look like Tune's child | Low | The own-tree rule (M5.5) and `except_roots` trust the parent process IDs. Windows uses an ID again after a process ends. If an app's parent ended and Tune then got that parent's ID, the app gets no capture until Tune or the app starts again. Fix if seen: compare the process start times. |
 | Process loopback on older Windows 10 | Medium | Check the build at startup; show a clear message. |
 | Exclusive-fullscreen apps hide the overlay | Low | Rare for video players; accept. |

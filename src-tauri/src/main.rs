@@ -84,7 +84,8 @@ fn main() {
             commands::open_search,
             commands::list_apps,
             commands::get_settings,
-            commands::set_settings
+            commands::set_settings,
+            commands::dead_hotkeys
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -198,6 +199,8 @@ fn settings(app: &AppHandle) -> Settings {
 /// Saves new settings and puts them to work. Returns them as saved, each value in its range.
 fn apply_settings(app: &AppHandle, new: Settings) -> anyhow::Result<Settings> {
     let new = new.checked();
+    // Before the save: a hotkey that is not free must leave the settings as they were.
+    rebind(app, &settings(app), &new)?;
     let old = {
         let state = app.state::<Mutex<Settings>>();
         let mut current = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -212,6 +215,39 @@ fn apply_settings(app: &AppHandle, new: Settings) -> anyhow::Result<Settings> {
     // The overlay reads the corner and the card time.
     let _ = app.emit("settings-changed", &new);
     Ok(new)
+}
+
+/// Registers each hotkey that changed, then lets the old one go. If a new hotkey is not
+/// free, all hotkeys stay as they were.
+fn rebind(app: &AppHandle, old: &Settings, new: &Settings) -> anyhow::Result<()> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+    let shortcuts = app.global_shortcut();
+    let changed: Vec<_> = old
+        .keys()
+        .into_iter()
+        .zip(new.keys())
+        .filter_map(|(old, text)| {
+            let (old, new) = (settings::hotkey(old), settings::hotkey(text)?);
+            (old != Some(new)).then_some((old, new, text))
+        })
+        .collect();
+    for (i, (_, key, text)) in changed.iter().enumerate() {
+        if let Err(e) = shortcuts.register(*key) {
+            eprintln!("hotkeys: couldn't register {text}: {e}");
+            for (_, done, _) in &changed[..i] {
+                let _ = shortcuts.unregister(*done);
+            }
+            anyhow::bail!("{text} belongs to a different app or to a different Tune hotkey");
+        }
+    }
+    for (old, _, _) in changed {
+        // An old hotkey that a different app owns was never registered. That is not an error.
+        if let Some(old) = old {
+            let _ = shortcuts.unregister(old);
+        }
+    }
+    Ok(())
 }
 
 /// The classifier worker: scores the newest audio twice a second, and starts an identify
@@ -550,16 +586,16 @@ fn tray(app: &App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Ctrl+Alt+I identifies the song now, Ctrl+Alt+H flips the heart of the last song and
-/// Ctrl+Alt+M pauses. Debug builds only: Ctrl+Alt+D writes the last 10 s of captured audio
-/// to a WAV in %TEMP%, and Ctrl+Alt+T shows a test card.
+/// Three hotkeys from the settings: identify the song now, flip the heart of the last song,
+/// and pause. Debug builds only: Ctrl+Alt+D writes the last 10 s of captured audio to a
+/// WAV in %TEMP%, and Ctrl+Alt+T shows a test card.
 fn hotkeys(app: &App) -> anyhow::Result<()> {
-    use tauri_plugin_global_shortcut::{
-        Builder, Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
-    };
+    use tauri_plugin_global_shortcut::{Builder, GlobalShortcutExt, ShortcutState};
+    #[cfg(debug_assertions)]
+    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
+    #[cfg(debug_assertions)]
     let key = |code| Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), code);
-    let (identify, heart, pause) = (key(Code::KeyI), key(Code::KeyH), key(Code::KeyM));
     #[cfg(debug_assertions)]
     let (dump, test_card) = (key(Code::KeyD), key(Code::KeyT));
 
@@ -569,13 +605,17 @@ fn hotkeys(app: &App) -> anyhow::Result<()> {
                 if event.state() != ShortcutState::Pressed {
                     return;
                 }
-                if shortcut == &identify {
+                // The user can change the three hotkeys, so each press reads them again.
+                let now = settings(app);
+                let [identify, heart, pause] = now.keys().map(settings::hotkey);
+                let pressed = Some(*shortcut);
+                if pressed == identify {
                     identify_now(app, true);
                 }
-                if shortcut == &heart {
+                if pressed == heart {
                     heart_last(app);
                 }
-                if shortcut == &pause {
+                if pressed == pause {
                     toggle_pause(app);
                 }
                 #[cfg(debug_assertions)]
@@ -589,8 +629,13 @@ fn hotkeys(app: &App) -> anyhow::Result<()> {
             })
             .build(),
     )?;
+    let now = settings(app.handle());
     #[allow(unused_mut)]
-    let mut keys = vec![identify, heart, pause];
+    let mut keys: Vec<_> = now
+        .keys()
+        .into_iter()
+        .filter_map(settings::hotkey)
+        .collect();
     #[cfg(debug_assertions)]
     keys.extend([dump, test_card]);
     // One at a time: a hotkey that another app owns must not take the others with it.

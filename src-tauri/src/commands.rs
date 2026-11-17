@@ -153,6 +153,22 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, Stri
     crate::apply_settings(&app, settings).map_err(|e| format!("{e:#}"))
 }
 
+/// The hotkeys that are not registered, because a different app owns them.
+#[tauri::command]
+pub fn dead_hotkeys(app: AppHandle) -> Vec<String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+    let registered = |text: &str| {
+        crate::settings::hotkey(text).is_some_and(|key| app.global_shortcut().is_registered(key))
+    };
+    crate::settings(&app)
+        .keys()
+        .into_iter()
+        .filter(|text| !registered(text))
+        .map(String::from)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
