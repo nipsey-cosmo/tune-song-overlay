@@ -1,24 +1,83 @@
 # Tune
 
-A small Windows app that listens to the sound from the apps you choose and shows the song name in the bottom-right corner when it recognises one, over films, series and YouTube.
+A small Windows app that listens to the sound from the apps you choose and shows the song name in the corner of your screen when it recognises one, over films, series and YouTube. No account, no API key, no cost.
 
-**Status:** early development (M0 of 6). Nothing is captured yet. See [`docs/DESIGN.md`](docs/DESIGN.md) for the spec and milestones.
+![The History tab](docs/screenshots/history.png)
+
+## Install
+
+1. Download the newest `Tune_…_x64-setup.exe` from the [Releases page](https://github.com/nipsey-cosmo/tune-song-overlay/releases).
+2. Run it. Windows shows "Windows protected your PC", because the installer has no code signature (a certificate costs money, and Tune is free). Click **More info**, then **Run anyway**.
+3. Start Tune. The first start shows two short steps: what Tune listens to, and which apps to tick. Tune captures nothing before you click **Start listening**.
+
+Tune needs Windows 10 version 2004 or later, or Windows 11. The installer is for the current user, so it needs no administrator rights.
+
+![The first start](docs/screenshots/first-run.png)
+
+## Use
+
+Tune lives in the tray and in one corner of the screen.
+
+| In the corner | Meaning |
+|---|---|
+| Thin ring | Tune listens, and hears no music |
+| Filled dot | Tune hears music |
+| Spinner | Tune asks Shazam |
+| Card with title and artist | A song. Click the card to heart it |
+| Nothing | Tune is paused, or it does not run. No ring: no capture |
+
+The tray icon shows the same states. Its menu has Pause, Identify now, History, Favourites, Settings and Quit.
+
+| Hotkey | Does |
+|---|---|
+| `Ctrl+Alt+I` | Identify the song now |
+| `Ctrl+Alt+H` | Heart the last song |
+| `Ctrl+Alt+M` | Pause or resume |
+
+You can change the hotkeys on the Settings tab. The app window also has:
+
+- **History:** each song found, one row for each song, with search and sort. A round button plays Apple's free clip of the song, so you can check the match.
+- **Favourites:** the songs with a heart.
+- **Apps:** what Tune listens to. "Only these apps" (the default) or "All apps except".
+- **Settings:** card time, corner, sensitivity, hotkeys, "Start with Windows", and an export of all songs to a CSV file.
 
 ## Privacy
 
-- Speaker output of the apps you select only. Tune never opens a microphone.
-- Music detection runs on your machine. Only an audio fingerprint goes to the recognition service, never raw audio.
-- A small ring in the corner is visible whenever Tune is listening.
+- **Speaker output only.** Tune captures the sound that the ticked apps play. It never opens a microphone.
+- **Your apps only.** An app with no tick is never captured. Tune never captures the whole system.
+- **Local detection.** A model on your PC (YAMNet) decides if the sound is music. Sound that is not music goes nowhere.
+- **Fingerprints out.** Only a small fingerprint of the music goes to Shazam, never the audio.
+- **Memory only.** The audio is in a 12-second buffer in memory. Tune never writes it to disk.
+- **Always visible.** The ring is on the screen whenever Tune captures.
+
+Other requests: the cover of a found song, and Apple's clip when you click its button. Song details are in `%APPDATA%\Tune` on your PC and nowhere else.
+
+## Limits
+
+- Capture is for each app, not for each browser tab. A video call in a ticked browser is in the capture, so use a different browser or pause Tune for calls.
+- Tune uses Shazam the way [SongRec](https://github.com/marin-m/SongRec) does. This is not an official API, and it can stop one day.
+- Music under loud dialogue is hard to identify.
+
+## Uninstall
+
+Use **Settings → Apps → Installed apps** in Windows. Your song history stays in `%APPDATA%\Tune`; delete that folder if you do not want it.
 
 ## Develop
 
-Needs Windows 10 (recent) or 11, Rust (MSVC toolchain), Node LTS and the Visual Studio C++ Build Tools.
+Needs Windows 10 (2004 or later) or 11, Rust (MSVC toolchain), Node LTS and the Visual Studio C++ Build Tools.
 
 ```bash
 npm install
-npm run tauri dev
+npm run tauri dev          # run the app
+npm run tauri build        # make the installer in src-tauri/target/release/bundle/nsis
+cd src-tauri && cargo test
 ```
 
-## Licence
+[`docs/DESIGN.md`](docs/DESIGN.md) is the spec, and [`CLAUDE.md`](CLAUDE.md) has the rules for changes.
 
-GPL-3.0. Shazam signature code is adapted from [SongRec](https://github.com/marin-m/SongRec).
+## Licence and credits
+
+Tune is GPL-3.0 (see [`LICENSE`](LICENSE)).
+
+- The Shazam signature code is adapted from [SongRec](https://github.com/marin-m/SongRec) by marin-m (GPL-3.0).
+- The music detector is Google's [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) (Apache-2.0, see [`src-tauri/models/yamnet-LICENSE.txt`](src-tauri/models/yamnet-LICENSE.txt)), run with [ONNX Runtime](https://onnxruntime.ai) (MIT).
