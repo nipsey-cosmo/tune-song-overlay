@@ -41,6 +41,8 @@ pub struct Settings {
     pub key_identify: String,
     pub key_heart: String,
     pub key_pause: String,
+    /// The user has seen the first-run screen. Until then Tune starts paused.
+    pub welcomed: bool,
 }
 
 /// A hotkey from its text. `None` if the text is not a key, or if it has no Ctrl and no
@@ -64,6 +66,7 @@ impl Default for Settings {
             key_identify: "Ctrl+Alt+I".into(),
             key_heart: "Ctrl+Alt+H".into(),
             key_pause: "Ctrl+Alt+M".into(),
+            welcomed: false,
         }
     }
 }
@@ -122,6 +125,16 @@ impl Settings {
             }
         }
         self
+    }
+
+    /// The settings the webview sends, each value in its range. `welcomed` stays as it is
+    /// in `current`: only the first-run screen's button (`finish_welcome`) sets it.
+    pub fn edited(self, current: &Settings) -> Self {
+        Self {
+            welcomed: current.welcomed,
+            ..self
+        }
+        .checked()
     }
 
     /// The hotkeys in a fixed order: identify, heart, pause.
@@ -184,10 +197,34 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_run_screen_sets_welcomed() {
+        // A new install, and a file from before the first-run screen, show that screen.
+        assert!(!Settings::default().welcomed);
+        let old: Settings = serde_json::from_str(r#"{ "card_secs": 9 }"#).unwrap();
+        assert!(!old.welcomed);
+
+        // The webview's value is ignored, both ways. The other values are checked.
+        let sent: Settings =
+            serde_json::from_str(r#"{ "welcomed": true, "card_secs": 99 }"#).unwrap();
+        let s = sent.clone().edited(&Settings::default());
+        assert_eq!((s.welcomed, s.card_secs), (false, 30));
+        let welcomed = Settings {
+            welcomed: true,
+            ..Settings::default()
+        };
+        let sent = Settings {
+            welcomed: false,
+            ..sent
+        };
+        assert!(sent.edited(&welcomed).welcomed);
+    }
+
+    #[test]
     fn a_saved_file_loads_again_and_a_bad_file_gives_the_defaults() {
         let path = std::env::temp_dir().join(format!("tune-test-{}.json", std::process::id()));
         let saved = Settings {
             card_secs: 9,
+            welcomed: true,
             ..Settings::default()
         };
         saved.save(&path).unwrap();

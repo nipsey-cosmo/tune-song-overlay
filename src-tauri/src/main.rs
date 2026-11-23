@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use serde_json::json;
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -75,6 +76,11 @@ fn main() {
     }
 
     let app = tauri::Builder::default()
+        // First, so a second Tune exits before it makes anything. It shows the first one.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_app(app, "history")
+        }))
+        .plugin(tauri_plugin_autostart::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::toggle_favourite,
             commands::set_card_rect,
@@ -85,7 +91,10 @@ fn main() {
             commands::list_apps,
             commands::get_settings,
             commands::set_settings,
-            commands::dead_hotkeys
+            commands::dead_hotkeys,
+            commands::finish_welcome,
+            commands::get_autostart,
+            commands::set_autostart
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -123,6 +132,7 @@ fn start(app: &App) -> anyhow::Result<()> {
     app.manage(songs);
     let settings = Settings::load(&dir.join("settings.json"));
     overlay::set_corner(settings.corner);
+    let welcomed = settings.welcomed;
     app.manage(Mutex::new(settings));
     // The app window can show the cover files in `art\` and no other file.
     app.asset_protocol_scope().allow_directory(&art, false)?;
@@ -141,6 +151,10 @@ fn start(app: &App) -> anyhow::Result<()> {
     );
     app.manage(Mutex::new(Engine::default()));
     let yamnet = Yamnet::new()?;
+    if !welcomed {
+        // Paused before the overlay exists, so its watcher never shows the indicator.
+        overlay::set_paused(app.handle(), true);
+    }
     overlay::create(app)?;
     app_window(app)?;
     tray(app)?;
@@ -149,7 +163,11 @@ fn start(app: &App) -> anyhow::Result<()> {
         eprintln!("hotkeys: couldn't register: {e:#}");
     }
     log_apps(app.handle());
-    set_paused(app.handle(), false);
+    // The first run starts paused, on the first-run screen. Its button starts capture.
+    set_paused(app.handle(), !welcomed);
+    if !welcomed {
+        show_app(app.handle(), "history");
+    }
     let handle = app.handle().clone();
     thread::Builder::new()
         .name("classify".into())
@@ -198,9 +216,10 @@ fn settings(app: &AppHandle) -> Settings {
 
 /// Saves new settings and puts them to work. Returns them as saved, each value in its range.
 fn apply_settings(app: &AppHandle, new: Settings) -> anyhow::Result<Settings> {
-    let new = new.checked();
+    let current = settings(app);
+    let new = new.edited(&current);
     // Before the save: a hotkey that is not free must leave the settings as they were.
-    rebind(app, &settings(app), &new)?;
+    rebind(app, &current, &new)?;
     let old = {
         let state = app.state::<Mutex<Settings>>();
         let mut current = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -213,6 +232,27 @@ fn apply_settings(app: &AppHandle, new: Settings) -> anyhow::Result<Settings> {
         set_paused(app, false);
     }
     // The overlay reads the corner and the card time.
+    let _ = app.emit("settings-changed", &new);
+    Ok(new)
+}
+
+/// Ends the first run: saves `welcomed` and starts capture. After that it changes nothing.
+fn finish_welcome(app: &AppHandle) -> anyhow::Result<Settings> {
+    let new = {
+        let state = app.state::<Mutex<Settings>>();
+        let mut current = state.lock().unwrap_or_else(|e| e.into_inner());
+        if current.welcomed {
+            return Ok(current.clone());
+        }
+        let new = Settings {
+            welcomed: true,
+            ..current.clone()
+        };
+        new.save(&app.state::<DataDir>().0.join("settings.json"))?;
+        *current = new.clone();
+        new
+    };
+    set_paused(app, false);
     let _ = app.emit("settings-changed", &new);
     Ok(new)
 }
@@ -306,22 +346,67 @@ fn emit_state(app: &AppHandle) {
         "listening"
     };
     let _ = app.emit("state-changed", state);
-    tooltip(
-        app,
-        if state == "music" {
+    tray_state(app, state);
+}
+
+/// The tray's icon and tooltip say what Tune does now: "listening", "music",
+/// "identifying" or "paused".
+fn tray_state(app: &AppHandle, state: &str) {
+    if let Some(tray) = app.tray_by_id("tune") {
+        let text = if state == "music" {
             "hearing music"
         } else {
             state
-        },
-    );
+        };
+        let _ = tray.set_tooltip(Some(format!("Tune: {text}")));
+        let _ = tray.set_icon(Some(Image::new_owned(tray_icon(state), 32, 32)));
+    }
 }
 
-/// The tray's tooltip says what Tune does now.
-/// ponytail: one tray icon for all states. An icon for each state needs icon files.
-fn tooltip(app: &AppHandle, state: &str) {
-    if let Some(tray) = app.tray_by_id("tune") {
-        let _ = tray.set_tooltip(Some(format!("Tune: {state}")));
+/// The tray icon for a state, as 32x32 RGBA: the app icon (`icons/icon.svg`) at 1/16
+/// scale. Drawn here, so there are no icon files to keep in step with the states.
+/// listening: accent ring. music: accent ring and dot. identifying: muted ring with an
+/// accent arc over the top quarter. paused: muted ring.
+fn tray_icon(state: &str) -> Vec<u8> {
+    const GROUND: [f32; 3] = [20.0, 22.0, 28.0];
+    const ACCENT: [f32; 3] = [255.0, 106.0, 95.0];
+    const MUTED: [f32; 3] = [140.0, 147.0, 161.0];
+    // How much of a pixel is inside a shape, from the pixel centre's signed distance to
+    // the shape's edge (negative inside). A 1 px ramp is enough anti-aliasing at this size.
+    let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
+    let mut rgba = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32 {
+        for x in 0..32 {
+            // From the icon's centre, to the pixel's centre.
+            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
+            let r = dx.hypot(dy);
+            // The rounded square: 16 px from the centre to a side, corner radius 7.
+            let (qx, qy) = ((dx.abs() - 9.0).max(0.0), (dy.abs() - 9.0).max(0.0));
+            let square = cover(qx.hypot(qy) - 7.0);
+            // The ring: radius 8, 3 px wide.
+            let ring = cover((r - 8.0).abs() - 1.5);
+            let dot = if state == "music" {
+                cover(r - 3.0)
+            } else {
+                0.0
+            };
+            let ring_colour = match state {
+                "listening" | "music" => ACCENT,
+                "identifying" => {
+                    // The angle from straight up, and the distance along the ring to the
+                    // arc's end.
+                    let off_arc = (dx.atan2(-dy).abs() - std::f32::consts::FRAC_PI_4) * r;
+                    mix(MUTED, ACCENT, cover(off_arc))
+                }
+                _ => MUTED,
+            };
+            let colour = mix(mix(GROUND, ring_colour, ring), ACCENT, dot);
+            rgba.extend(colour.map(|c| c.round() as u8));
+            rgba.push((square * 255.0).round() as u8);
+        }
     }
+    rgba
 }
 
 /// Unix time in ms, as the `songs` table keeps it.
@@ -356,7 +441,7 @@ fn set_paused(app: &AppHandle, paused: bool) {
     if paused {
         source.stop();
         overlay::set_paused(app, true);
-        tooltip(app, "paused");
+        tray_state(app, "paused");
     } else {
         overlay::set_paused(app, false);
         if let Err(e) = source.start(&settings(app).selection()) {
@@ -364,14 +449,18 @@ fn set_paused(app: &AppHandle, paused: bool) {
         }
         emit_state(app);
     }
-}
-
-/// The tray's Pause / Resume item and Ctrl+Alt+M.
-fn toggle_pause(app: &AppHandle) {
-    let paused = !overlay::is_paused();
-    set_paused(app, paused);
     let item = &app.state::<PauseItem>().0;
     let _ = item.set_text(if paused { "Resume" } else { "Pause" });
+}
+
+/// The tray's Pause / Resume item and the pause hotkey.
+fn toggle_pause(app: &AppHandle) {
+    // Before the first-run screen is done, capture never starts: Resume shows that screen.
+    if !settings(app).welcomed {
+        show_app(app, "history");
+        return;
+    }
+    set_paused(app, !overlay::is_paused());
 }
 
 fn log_apps(app: &AppHandle) {
@@ -568,8 +657,10 @@ fn tray(app: &App) -> tauri::Result<()> {
     )?;
     app.manage(PauseItem(pause));
 
-    let mut tray = TrayIconBuilder::with_id("tune")
+    TrayIconBuilder::with_id("tune")
         .tooltip("Tune")
+        // `start` sets the state's icon soon after.
+        .icon(Image::new_owned(tray_icon("paused"), 32, 32))
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -578,11 +669,8 @@ fn tray(app: &App) -> tauri::Result<()> {
             "quit" => app.exit(0),
             tab @ ("history" | "favourites" | "settings") => show_app(app, tab),
             _ => {}
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
+        })
+        .build(app)?;
     Ok(())
 }
 
@@ -674,4 +762,36 @@ fn dump_wav(app: &AppHandle) {
         Err(e) => eprintln!("dump: failed: {e}"),
     }
     log_apps(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_state_has_its_own_tray_icon() {
+        let pixel = |icon: &[u8], x: usize, y: usize| {
+            let i = (y * 32 + x) * 4;
+            icon[i..i + 4].to_vec()
+        };
+        let icons = ["listening", "music", "identifying", "paused"].map(tray_icon);
+        for icon in &icons {
+            assert_eq!(icon.len(), 32 * 32 * 4);
+            // Outside the rounded square's corner.
+            assert_eq!(pixel(icon, 0, 0)[3], 0);
+        }
+        let [listening, music, identifying, paused] = &icons;
+        // The dot shows only for music; the others have the ground in the centre.
+        assert_eq!(pixel(music, 16, 16), [0xFF, 0x6A, 0x5F, 0xFF]);
+        assert_eq!(pixel(listening, 16, 16), [0x14, 0x16, 0x1C, 0xFF]);
+        // On the ring, at the top and at the bottom.
+        assert_eq!(pixel(identifying, 16, 8), [0xFF, 0x6A, 0x5F, 0xFF]);
+        assert_eq!(pixel(identifying, 16, 23), [0x8C, 0x93, 0xA1, 0xFF]);
+        assert_eq!(pixel(paused, 16, 8), [0x8C, 0x93, 0xA1, 0xFF]);
+        for (i, a) in icons.iter().enumerate() {
+            for b in &icons[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
 }

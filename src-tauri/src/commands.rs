@@ -153,6 +153,41 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, Stri
     crate::apply_settings(&app, settings).map_err(|e| format!("{e:#}"))
 }
 
+/// The first-run screen's button: saves that the user has seen it and starts capture.
+/// Returns the settings.
+#[tauri::command]
+pub fn finish_welcome(app: AppHandle) -> Result<Settings, String> {
+    crate::finish_welcome(&app).map_err(|e| format!("{e:#}"))
+}
+
+/// "Start with Windows" is on. The registry Run key is the only record of it.
+#[tauri::command]
+pub fn get_autostart(app: AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+/// Turns "Start with Windows" on or off. Returns the state after the change.
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, on: bool) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+
+    let autostart = app.autolaunch();
+    let done = if on {
+        autostart.enable()
+    } else {
+        autostart.disable()
+    };
+    // The state after the change is what counts: the plugin also fails to turn off what is
+    // off already.
+    let now = autostart.is_enabled().map_err(|e| e.to_string())?;
+    match done {
+        Err(e) if now != on => Err(e.to_string()),
+        _ => Ok(now),
+    }
+}
+
 /// The hotkeys that are not registered, because a different app owns them.
 #[tauri::command]
 pub fn dead_hotkeys(app: AppHandle) -> Vec<String> {
