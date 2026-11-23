@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Apps } from "./Apps";
@@ -130,8 +131,12 @@ export function App() {
         settings={settings}
         save={save}
         done={(next) => {
-          setSettings(next);
-          setTab("history");
+          // The focused button goes with this screen, so focus moves to the History tab.
+          flushSync(() => {
+            setSettings(next);
+            setTab("history");
+          });
+          document.querySelector<HTMLElement>('.tab[aria-selected="true"]')?.focus();
         }}
       />
     );

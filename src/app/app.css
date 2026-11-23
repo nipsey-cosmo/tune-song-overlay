@@ -685,6 +685,19 @@ kbd {
   display: inline;
   margin-left: 6px;
 }
+/* Step 2 fits the window and only the app list scrolls. A list of two rows or more keeps
+   two rows; if even that does not fit, the whole screen scrolls, so nothing is out of reach. */
+.welcome .apps {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.welcome .apps:has(.app + .app) {
+  min-height: 98px;
+}
+.welcome .applist {
+  overflow-y: auto;
+}
 .autostart {
   display: flex;
   flex-wrap: wrap;
