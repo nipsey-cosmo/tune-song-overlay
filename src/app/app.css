@@ -391,7 +391,8 @@ mark {
   font-size: 13px;
   cursor: pointer;
 }
-.btn.danger {
+.btn.danger,
+.btn.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #1a0b0a;
@@ -486,7 +487,9 @@ mark {
   min-width: 0;
   cursor: pointer;
 }
-.app input {
+.app input,
+.autostart input,
+.field input[type="checkbox"] {
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
@@ -596,6 +599,139 @@ kbd {
 }
 .hotkeys .dead {
   color: var(--warn);
+}
+
+/* ---------- First run (M6) ---------- */
+/* The mockup has 96 px at the sides of a 760 px window. A narrow window gets less. */
+.welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 40px clamp(16px, 20vw - 56px, 96px) 28px;
+}
+.welcome h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+/* The heading takes focus only so that a screen reader starts there. */
+.welcome h1:focus {
+  outline: none;
+}
+.hello {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.hello svg {
+  width: 56px;
+  height: 56px;
+  color: var(--accent);
+}
+.facts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 20px;
+}
+.facts li {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.facts li > span {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.facts svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.facts b {
+  font-size: 16px;
+  font-weight: 600;
+}
+.facts p,
+.welcome .lead {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.welcome .lead {
+  margin-top: 6px;
+}
+.welcome .apps {
+  padding: 0;
+}
+.welcome .app {
+  min-height: 48px;
+  padding: 6px 14px;
+}
+.welcome .exe {
+  display: inline;
+  margin-left: 6px;
+}
+.autostart {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 48px;
+  padding: 8px 14px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 14px;
+  cursor: pointer;
+}
+.autostart b {
+  flex: 1;
+  font-weight: 600;
+}
+.autostart small {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.welcome footer {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  font-size: 13px;
+}
+.welcome footer > span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.welcome footer p {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--warn);
+}
+.welcome footer div {
+  display: flex;
+  gap: 10px;
+}
+.welcome footer .btn {
+  height: 44px;
+  padding: 0 22px;
+  font-size: 14px;
 }
 
 @media (max-width: 560px) {

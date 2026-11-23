@@ -31,6 +31,21 @@ function modifiers(e: React.KeyboardEvent): string[] {
   );
 }
 
+/** "Start with Windows". Rust keeps it with Windows, not in settings.json, so it has its own
+ * commands. The box shows Rust's answer, so on an error it keeps the old state. */
+export function useAutostart() {
+  const [on, setOn] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    void invoke<boolean>("get_autostart").then(setOn, (e) => setError(`${e}`));
+  }, []);
+  const set = (want: boolean) => {
+    setError("");
+    void invoke<boolean>("set_autostart", { on: want }).then(setOn, (e) => setError(`${e}`));
+  };
+  return { on, set, error };
+}
+
 function Keys({ parts }: { parts: string[] }) {
   return parts.map((part, i) => (
     <span key={part}>
@@ -51,6 +66,7 @@ export function SettingsTab({ settings, save }: { settings: Settings; save: Save
   const [refused, setRefused] = useState("");
   // The hotkeys that a different app owns.
   const [dead, setDead] = useState<string[]>([]);
+  const autostart = useAutostart();
   const { key_identify, key_heart, key_pause } = settings;
   useEffect(() => {
     void invoke<string[]>("dead_hotkeys").then(setDead);
@@ -148,6 +164,17 @@ export function SettingsTab({ settings, save }: { settings: Settings; save: Save
           ))}
         </ul>
       </div>
+      <label className="field">
+        <span>
+          Start with Windows
+          <small role="status">{autostart.error || "Tune starts in the tray, with no window"}</small>
+        </span>
+        <input
+          type="checkbox"
+          checked={autostart.on}
+          onChange={(e) => autostart.set(e.target.checked)}
+        />
+      </label>
       <div className="field">
         <span>
           History<small>{exported || "All songs, as a file for a spreadsheet"}</small>

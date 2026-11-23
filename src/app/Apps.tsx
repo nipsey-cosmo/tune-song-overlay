@@ -10,7 +10,16 @@ const MODES = [
   ["except", "All apps except", "Listen to everything apart from the apps you tick"],
 ] as const;
 
-export function Apps({ settings, save }: { settings: Settings; save: Save }) {
+export function Apps({
+  settings,
+  save,
+  bare = false,
+}: {
+  settings: Settings;
+  save: Save;
+  /** Only the list, with no mode buttons and no hint (the first-run screen). */
+  bare?: boolean;
+}) {
   const [apps, setApps] = useState<AppRow[]>([]);
 
   // Rust gives the apps that play audio now and the apps that are ticked.
@@ -40,19 +49,21 @@ export function Apps({ settings, save }: { settings: Settings; save: Save }) {
   const n = ticked.length;
   return (
     <div className="apps">
-      <div className="modes" role="group" aria-label="Listening mode">
-        {MODES.map(([id, title, text]) => (
-          <button
-            key={id}
-            className="mode"
-            aria-pressed={mode === id}
-            onClick={() => save({ mode: id })}
-          >
-            <b>{title}</b>
-            <span>{text}</span>
-          </button>
-        ))}
-      </div>
+      {!bare && (
+        <div className="modes" role="group" aria-label="Listening mode">
+          {MODES.map(([id, title, text]) => (
+            <button
+              key={id}
+              className="mode"
+              aria-pressed={mode === id}
+              onClick={() => save({ mode: id })}
+            >
+              <b>{title}</b>
+              <span>{text}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <ul className="applist">
         {apps.map((app) => (
           <li key={app.exe} className="app">
@@ -85,11 +96,13 @@ export function Apps({ settings, save }: { settings: Settings; save: Save }) {
           </li>
         ))}
       </ul>
-      <p className="hint">
-        {mode === "only"
-          ? `Listening to ${n} app${n === 1 ? "" : "s"}. Anything not ticked is never captured.`
-          : `Listening to every app except the ${n} ticked. Call apps are ticked by default so calls are never captured.`}
-      </p>
+      {!bare && (
+        <p className="hint">
+          {mode === "only"
+            ? `Listening to ${n} app${n === 1 ? "" : "s"}. Anything not ticked is never captured.`
+            : `Listening to every app except the ${n} ticked. Call apps are ticked by default so calls are never captured.`}
+        </p>
+      )}
     </div>
   );
 }
