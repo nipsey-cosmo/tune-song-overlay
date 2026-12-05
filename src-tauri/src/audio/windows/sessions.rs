@@ -28,6 +28,7 @@ pub fn list_apps() -> Result<Vec<AppInfo>> {
             Some(app) => app.playing |= playing,
             None => apps.push(AppInfo {
                 exe: p.exe.clone(),
+                name: None,
                 playing,
             }),
         }

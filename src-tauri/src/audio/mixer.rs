@@ -1,5 +1,9 @@
 //! Mixes the per-app streams into one 16 kHz mono history (DESIGN.md §4).
 
+// TODO(macos-audio): the macOS capture feeds the history through `mix` and `push` too.
+// Until it does, they are unused on macOS. Remove this line then.
+#![cfg_attr(target_os = "macos", allow(dead_code))]
+
 use std::sync::Mutex;
 
 use ringbuf::traits::Consumer;

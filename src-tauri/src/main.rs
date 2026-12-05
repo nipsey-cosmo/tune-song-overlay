@@ -1,4 +1,4 @@
-// No console window in release builds.
+// No console window in release builds. Only Windows has a subsystem; other targets ignore it.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
@@ -7,6 +7,7 @@ mod commands;
 mod engine;
 mod history;
 mod overlay;
+mod platform;
 mod recognise;
 mod settings;
 
@@ -23,8 +24,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-use audio::windows::WindowsSource;
-use audio::{AudioSource, History};
+use audio::{AudioSource, History, PlatformSource};
 use classify::Yamnet;
 use engine::Engine;
 use history::Songs;
@@ -57,22 +57,20 @@ static LAST: Mutex<Option<Track>> = Mutex::new(None);
 
 /// Capture state shared by the tray, hotkeys and commands.
 struct Capture {
-    source: Mutex<WindowsSource>,
+    source: Mutex<PlatformSource>,
     history: Arc<History>,
 }
 
-/// `%APPDATA%\Tune`: the song database, the settings file and the cover art.
+/// `%APPDATA%\Tune` (`~/Library/Application Support/Tune` on macOS): the song database, the
+/// settings file and the cover art.
 struct DataDir(PathBuf);
 
 /// The tray's Pause / Resume item. Ctrl+Alt+M changes its text too.
 struct PauseItem(MenuItem<tauri::Wry>);
 
 fn main() {
-    if let Some(build) = audio::windows::unsupported_build() {
-        fail(&format!(
-            "Tune needs Windows 10 version 2004 or later to capture app audio.\n\
-             This PC runs build {build}."
-        ));
+    if let Some(msg) = audio::unsupported() {
+        fail(&msg);
     }
 
     let app = tauri::Builder::default()
@@ -134,12 +132,12 @@ fn start(app: &App) -> anyhow::Result<()> {
     overlay::set_corner(settings.corner);
     let welcomed = settings.welcomed;
     app.manage(Mutex::new(settings));
-    // The app window can show the cover files in `art\` and no other file.
+    // The app window can show the cover files in `art` and no other file.
     app.asset_protocol_scope().allow_directory(&art, false)?;
     app.manage(DataDir(dir));
     let history = Arc::new(History::new());
     app.manage(Capture {
-        source: Mutex::new(WindowsSource::new(history.clone())),
+        source: Mutex::new(PlatformSource::new(history.clone())),
         history,
     });
     app.manage(Shazam::new()?);
@@ -418,18 +416,8 @@ fn now_ms() -> i64 {
 
 /// Shows an error box (there's no console in release) and exits.
 fn fail(msg: &str) -> ! {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
     eprintln!("{msg}");
-    // SAFETY: a plain modal message box with no owner window.
-    unsafe {
-        MessageBoxW(
-            None,
-            &HSTRING::from(msg),
-            &HSTRING::from("Tune"),
-            MB_OK | MB_ICONERROR,
-        )
-    };
+    platform::error_box(msg);
     std::process::exit(1);
 }
 
@@ -604,7 +592,7 @@ fn heart_last(app: &AppHandle) {
     }
 }
 
-/// Saves a song's cover in `art\` and puts the path in the song's row (DESIGN.md §5.6).
+/// Saves a song's cover in `art` and puts the path in the song's row (DESIGN.md §5.6).
 /// The URL comes from Shazam's reply, and the request carries no audio.
 async fn cache_art(app: &AppHandle, key: &str, url: &str) {
     match download_art(app, key, url).await {
@@ -676,7 +664,7 @@ fn tray(app: &App) -> tauri::Result<()> {
 
 /// Three hotkeys from the settings: identify the song now, flip the heart of the last song,
 /// and pause. Debug builds only: Ctrl+Alt+D writes the last 10 s of captured audio to a
-/// WAV in %TEMP%, and Ctrl+Alt+T shows a test card.
+/// WAV in the temp folder, and Ctrl+Alt+T shows a test card.
 fn hotkeys(app: &App) -> anyhow::Result<()> {
     use tauri_plugin_global_shortcut::{Builder, GlobalShortcutExt, ShortcutState};
     #[cfg(debug_assertions)]
