@@ -167,7 +167,13 @@ mod tests {
         let v = os_version().unwrap();
         assert!(v.split('.').next().unwrap().parse::<u32>().is_ok(), "{v}");
     }
+}
 
+/// The hardware test writes its tones with the debug WAV dump, which a release build
+/// doesn't have.
+#[cfg(all(test, debug_assertions))]
+mod hardware {
+    use super::*;
     use crate::audio::{dump, SAMPLE_RATE};
     use std::ffi::CString;
     use std::time::Duration;
