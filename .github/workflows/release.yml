@@ -30,6 +30,8 @@ jobs:
   # One job makes the release, so the two builds can't both try to make it.
   release:
     runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.release.outputs.id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,12 +46,14 @@ jobs:
           fi
 
       - name: Make the release if there is none
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --verify-tag --title "Tune ${TAG#v}" --generate-notes
           fi
+          echo "id=$(gh release view "$TAG" --json databaseId --jq .databaseId)" >> "$GITHUB_OUTPUT"
 
   build:
     needs: release
@@ -82,6 +86,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
-          tagName: ${{ env.TAG }}
+          # The release id, not the tag: with a tag, the action replaces the notes of a
+          # release that exists with an empty text.
+          releaseId: ${{ needs.release.outputs.id }}
           # Tune has no updater, so there is no latest.json to publish.
           uploadUpdaterJson: false
