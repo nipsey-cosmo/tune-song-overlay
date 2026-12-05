@@ -64,3 +64,15 @@ windows-core = "0.61"
 
 # macOS (M7). The audio capture and the overlay add their crates here.
 [target.'cfg(target_os = "macos")'.dependencies]
+# The overlay (M7): the next five make the Tauri window a non-activating NSPanel and keep
+# it in its corner. Tauri already compiles all five at these versions.
+# Defines the panel class and swaps the window to it.
+objc2 = "0.6.4"
+# Strings, numbers and dictionaries for the window list and the screen geometry.
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSGeometry", "NSString", "NSValue"] }
+# NSPanel, NSScreen, NSEvent, NSWorkspace and NSApplication for the overlay window.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSApplication", "NSEvent", "NSGraphics", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace"] }
+# The front app's window list, to find the screen the user works on. Needs no permission.
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGWindow"] }
+# The window list comes back as a CFArray.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray"] }

@@ -56,6 +56,9 @@ fn build(app: &App) -> tauri::Result<WebviewWindow> {
         .focused(false)
         // Makes tao's own cached styles include WS_EX_NOACTIVATE too.
         .focusable(false)
+        // macOS: the first click on the card reaches the page, although the window is never
+        // key. Other platforms ignore it.
+        .accept_first_mouse(true)
         // The platform code positions it, then shows it without activating it.
         .visible(false)
         .build()
