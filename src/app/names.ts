@@ -41,7 +41,9 @@ const NAMES: Record<string, string> = {
  * ponytail: no name or icon from the executable file on Windows. */
 export function appName(exe: string, name?: string | null) {
   if (name) return name;
-  const stem = exe.endsWith(".exe") ? exe.slice(0, -4) : (exe.split(".").pop() ?? exe);
+  // A bundle id has three parts or more. A tool's file name can have a dot ("python3.12").
+  const parts = exe.split(".");
+  const stem = exe.endsWith(".exe") ? exe.slice(0, -4) : parts.length >= 3 ? parts[parts.length - 1] : exe;
   return NAMES[exe] ?? stem.charAt(0).toUpperCase() + stem.slice(1);
 }
 
