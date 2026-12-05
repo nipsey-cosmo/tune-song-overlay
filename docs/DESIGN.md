@@ -108,7 +108,7 @@ Tabs: **History**, **Favourites**, **Apps**, **Settings**.
 - **Search box** (above the lists; hidden on the Apps tab): matches title, artist, album or source app as you type, and highlights the matching text. Tab counts show matches out of the total, e.g. `3/48`.
 - **Sort menu:** Last found (default) · First found · Most found · Title A–Z · Artist A–Z. When sorting by First found, rows show the first found date instead. Search and sort apply to both tabs. The sort choice is remembered between launches.
 - Empty states: "No songs found yet." / "No favourites yet. Click ♡ on a song card to save it here." / "No songs match "…"."
-- Export to CSV: a button on the Settings tab. It writes all songs to `tune-songs.csv` in the Downloads folder and shows the file in Explorer. No save dialog, so no dialog plugin. (Spotify playlist export is a later feature.)
+- Export to CSV: a button on the Settings tab. It writes all songs to `tune-songs.csv` in the Downloads folder and shows the file in Explorer. No save dialog, so no dialog plugin. M6 kept this (Adam did not answer the question; Claude took the default). (Spotify playlist export is a later feature.)
 
 ### 3.5 Apps tab: choosing what to listen to
 
@@ -127,13 +127,29 @@ Apps are matched by executable name (e.g. `chrome.exe`). Show a "Playing now" ma
 - **Settings:** card duration, corner position, sensitivity, hotkeys (`Ctrl+Alt+M` pause, `Ctrl+Alt+I` identify now, `Ctrl+Alt+H` heart last match), start with Windows.
 - **As built (M5):** card time (2 to 15 s), corner (four choices) and sensitivity (0.2 to 0.8; music plays when the mean score is `1 - sensitivity` or more, so the default 0.5 is M4's threshold). The tray's tooltip says the state ("Tune: listening"); there is one tray icon for all states.
 - **Decision (M5, replaced): the hotkeys are fixed.** Each hotkey registers on its own, so a hotkey that a different app owns does not stop the others. "Start with Windows" arrives in M6 with autostart.
+- **As built (M6): a tray icon for each state.** Rust draws four 32 px icons on the dark square of the app icon: an accent ring (listening), the ring with a dot (hearing music), a grey ring with an accent arc (identifying) and a grey ring (paused). No icon files. The icon changes at the same place as the tooltip.
+- **As built (M6): "Start with Windows"** is a switch on the Settings tab and on the first-run screen, off by default. `tauri-plugin-autostart` writes the Run key of the current user, and that key is the only record: `settings.json` has no field for it. Tune starts with no window, so the autostart needs no argument. Adam did not answer the question about the default; Claude took "off".
+- **As built (M6): one Tune at a time** (`tauri-plugin-single-instance`). A second start shows the app window of the first Tune and then stops. A debug build and an installed Tune have the same identifier, so `npm run tauri dev` shows the window of an installed Tune that runs: quit that Tune first.
 - **Decision (2026-11-16): the user can change the three hotkeys.** `settings.json` keeps them as text (`key_identify`, `key_heart`, `key_pause`; the defaults are the keys above). In the Settings tab, a click on a hotkey and then a key press sets a new one. A hotkey needs Ctrl or Alt, and the key is a letter, a digit or an F key. Tune registers the new hotkey before it saves: if a different app owns that hotkey, the old one stays and the tab says why. The tab also marks a hotkey that did not register at the start. The two debug hotkeys stay fixed.
+
+### 3.7 First run (M6)
+
+The mockup has no first-run screen. Adam picked the look on 2026-11-23: two steps, with "1/2" and "2/2" as the step labels (https://claude.ai/artifact/1UjGejGPALmnxFQrh7vmgE, option B).
+
+- **Step 1, "What Tune listens to":** only the apps you tick and never the microphone; only a fingerprint goes to Shazam; no audio on disk (12 s in memory); the ring shows whenever Tune listens.
+- **Step 2, "Pick your apps":** the list of the Apps tab ("Only these apps"), the "Start with Windows" switch, Back, and "Start listening".
+- `settings.json` has `welcomed` (default `false`). While it is `false`, the app window shows this screen in place of the tabs, and the window opens at each start.
+- **Decision (M6): Tune does not capture before the user clicks "Start listening".** Until then Tune is paused: no capture and no indicator (hard constraint 5 holds). The tray's Resume and the pause hotkey show the app window and start nothing. The `finish_welcome` command is the only way to set `welcomed`; `set_settings` keeps the old value. Adam did not answer this question; Claude took the private side.
+- A PC with a `settings.json` from before M6 shows the screen one time, because the field is new.
+- **Step 2 does not scroll as a whole** (Adam, 2026-11-23). The heading stays at the top, and the "Start with Windows" row and the buttons stay at the bottom. Only the app list scrolls, in its own box. Below about 410 px of window height the screen scrolls as a fallback, so each control stays in reach.
+- **Installer (M6):** for the current user, in `%LOCALAPPDATA%\Tune`, with no administrator rights. It shows the GPL and installs `LICENSE` and `yamnet-LICENSE.txt`. The uninstaller removes the `Tune` value of the Run key. Its "delete app data" option removes the WebView2 data (`com.adamtweedie.tune`) but not `%APPDATA%\Tune`, so the song history stays; the README says so.
+- A paused Tune has no visible overlay, so `taskkill /PID` with no `/F` does not stop it (seen in the M6 test). The tray's Quit does. A test must send `WM_CLOSE` to the overlay window.
 
 ---
 
 ## 4. Architecture
 
-All audio work happens in the Rust backend. The React frontend only displays results. It receives events from Rust (`state-changed`, `track-identified`, `card-hover`, `songs-changed`, `settings-changed`, `show-tab`, `app-hidden`) and sends commands back (`toggle_favourite`, `set_card_rect`, `list_songs`, `remove_song`, `export_csv`, `open_search`, `list_apps`, `get_settings`, `set_settings`). Pause and identify are in the tray and on hotkeys, not commands. The frontend uses `@tauri-apps/api` for both.
+All audio work happens in the Rust backend. The React frontend only displays results. It receives events from Rust (`state-changed`, `track-identified`, `card-hover`, `songs-changed`, `settings-changed`, `show-tab`, `app-hidden`) and sends commands back (`toggle_favourite`, `set_card_rect`, `list_songs`, `remove_song`, `export_csv`, `open_search`, `list_apps`, `get_settings`, `set_settings`, `dead_hotkeys`, `finish_welcome`, `get_autostart`, `set_autostart`). Pause and identify are in the tray and on hotkeys, not commands. The frontend uses `@tauri-apps/api` for both.
 
 ```mermaid
 flowchart LR
@@ -194,6 +210,7 @@ Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A
 - ONNX Runtime uses one thread. More threads would spin while they wait.
 - Budget: well under 1% CPU. Measured on a release build (16 logical cores): 1.0% of one core with no sound, 1.7% of one core while music plays.
 - The release exe is 47 MB: 15 MB of weights plus ONNX Runtime. 16-bit weights would halve the model; look at that in M6 if the installer size matters.
+- **Measured (M6):** the NSIS installer is 21.0 MB (`Tune_0.1.0_x64-setup.exe`), and the exe is 47.6 MB. Adam's decision of 2026-11-17 stands: keep the 32-bit weights, and look at 16-bit weights only if this size is a problem.
 - Checks: a real song scored 0.63 to 0.97 for each patch, text-to-speech 0.00, silence 0.00. `a_real_song_is_music` repeats the first check with `TUNE_TEST_PCM`.
 
 ### 5.4 Fingerprint + recogniser: `recognise/`
@@ -326,7 +343,8 @@ Expect roughly 40–60 recognition calls for a 2-hour film.
 | Recognition | SongRec-derived Shazam signature (`rustfft`, `crc32fast`, `base64`) + `reqwest` with Windows' own TLS (`native-tls`), `serde_json`, `uuid` |
 | Storage | `rusqlite` (bundled); settings as JSON with `serde` + `serde_json` |
 | Frontend | React + TypeScript (strict) + Vite, `@tauri-apps/api` (events and commands) |
-| Tauri plugins | tray-icon, global-shortcut; autostart and single-instance in M6. The `protocol-asset` feature shows the cover files (it adds the `http-range` crate). |
+| Tauri plugins | tray-icon, global-shortcut, autostart and single-instance (M6, both used from Rust only, so no npm package). The `protocol-asset` feature shows the cover files (it adds the `http-range` crate). |
+| Versions | The `tauri` crate and `@tauri-apps/api` must have the same minor version, or `npm run tauri build` stops ("Found version mismatched Tauri packages"). **Decision (M6): stay on Tauri 2.11.** `tauri` 2.12 needs `windows` 0.62, and Tune's capture and overlay code uses 0.61 (one copy of the bindings, see §5.1); a try with 2.12 stopped at an `HWND` type error in `overlay.rs`. So `package.json` has `@tauri-apps/api` `~2.11.1`, and `Cargo.toml` has `tauri-plugin-single-instance` `~2.4.5` and `tauri-plugin-autostart` `~2.5.1`, the last versions for Tauri 2.11. Move to 2.12 as one change: `tauri`, the two plugins, `windows` 0.62 and `@tauri-apps/api` together. |
 | Packaging | NSIS installer via the Tauri bundler. Unsigned (SmartScreen warning is acceptable for an OSS project). |
 
 ### Costs
@@ -412,6 +430,7 @@ Build **one milestone at a time**. Each ends with a manual check that the user r
 | A call app that a selected browser starts | Medium | Not checked on a real PC. A stream takes the browser's whole process tree. If a link in the browser starts Zoom or Teams as a child process, the call is in that tree. "All apps except" already leaves such a tree out (M5). "Only these apps" does not: the same check there would stop the browser's capture while the call app runs. Decide before M6. |
 | A hotkey belongs to a different app | Low | Seen in M5: `Ctrl+Alt+M` was taken on the dev PC. Tune logs it and the tray's Pause works. Since 2026-11-16 the Settings tab marks that hotkey and the user can set a different one. |
 | A reused process ID makes an app look like Tune's child | Low | The own-tree rule (M5.5) and `except_roots` trust the parent process IDs. Windows uses an ID again after a process ends. If an app's parent ended and Tune then got that parent's ID, the app gets no capture until Tune or the app starts again. Fix if seen: compare the process start times. |
+| Autostart path with a space | Low | Not checked on a real PC. `tauri-plugin-autostart` 2.5.1 writes the exe path to the Run key with no quotes (seen in the M6 test). A Windows user name with a space puts a space in `%LOCALAPPDATA%\Tune\tune.exe`. Windows normally finds such a path, but check it in the clean-install test. Fix if seen: write the Run key value in Tune with quotes, or move to Tauri 2.12 and the newer plugin. |
 | Process loopback on older Windows 10 | Medium | Check the build at startup; show a clear message. |
 | Exclusive-fullscreen apps hide the overlay | Low | Rare for video players; accept. |
 | Unofficial Shazam API breaks | Low | Shazam code is isolated behind the `Recogniser` trait; track SongRec for fixes. Show a clear "recognition unavailable" state rather than failing silently. |

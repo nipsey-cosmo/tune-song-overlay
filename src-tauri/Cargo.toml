@@ -13,6 +13,11 @@ tauri-build = { version = "2", features = [] }
 # protocol-asset lets the app window show the cached cover art files (M5).
 tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-global-shortcut = "2.3.2"
+# A second start of Tune shows the first one's app window instead of a second Tune (M6).
+# The two plugins' newer versions need Tauri 2.12, and Tauri 2.12 needs windows 0.62.
+tauri-plugin-single-instance = "~2.4.5"
+# "Start with Windows" (M6): the registry Run key, with no file of our own.
+tauri-plugin-autostart = "~2.5.1"
 anyhow = "1"
 ringbuf = "0.5.2"
 # Same version as Tauri's, so there is one copy of the bindings and HWND types match.

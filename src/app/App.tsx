@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Apps } from "./Apps";
 import { SettingsTab } from "./Settings";
 import { SongList } from "./SongList";
 import { usePreview } from "./usePreview";
+import { Welcome } from "./Welcome";
 
 export type Song = {
   key: string;
@@ -33,6 +35,8 @@ export type Settings = {
   key_identify: string;
   key_heart: string;
   key_pause: string;
+  /** The first-run screen is done. Only `finish_welcome` sets it. */
+  welcomed: boolean;
 };
 /** Rejects with Rust's reason if Tune did not take the change. */
 export type Save = (change: Partial<Settings>) => Promise<void>;
@@ -119,6 +123,23 @@ export function App() {
     ["apps", "Apps"],
     ["settings", "Settings"],
   ];
+
+  // The tray's `show-tab` still sets the tab, but this screen stays until Rust says `welcomed`.
+  if (settings && !settings.welcomed)
+    return (
+      <Welcome
+        settings={settings}
+        save={save}
+        done={(next) => {
+          // The focused button goes with this screen, so focus moves to the History tab.
+          flushSync(() => {
+            setSettings(next);
+            setTab("history");
+          });
+          document.querySelector<HTMLElement>('.tab[aria-selected="true"]')?.focus();
+        }}
+      />
+    );
 
   return (
     <>
