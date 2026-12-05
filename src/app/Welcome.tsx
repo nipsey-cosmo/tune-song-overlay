@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Save, Settings } from "./App";
 import { Apps } from "./Apps";
+import { AUTOSTART, COMPUTER, TRAY } from "./platform";
 import { useAutostart } from "./Settings";
 
 const FACTS = [
@@ -16,7 +17,7 @@ const FACTS = [
   [
     <path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2" />,
     "Only a fingerprint goes out",
-    "Tune sends a small fingerprint of the music to Shazam. The audio stays on this PC.",
+    `Tune sends a small fingerprint of the music to Shazam. The audio stays on this ${COMPUTER}.`,
   ],
   [
     <>
@@ -107,8 +108,8 @@ export function Welcome({
               checked={autostart.on}
               onChange={(e) => autostart.set(e.target.checked)}
             />
-            <b>Start with Windows</b>
-            <small role="status">{autostart.error || "In the tray, with no window"}</small>
+            <b>{AUTOSTART}</b>
+            <small role="status">{autostart.error || `In the ${TRAY}, with no window`}</small>
           </label>
         </>
       )}

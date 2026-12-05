@@ -1,5 +1,5 @@
-/** Names for the apps Tune knows. Each name is part of the executable name, so a search
- * for the name on the screen finds the row. */
+/** Names for the apps Tune knows: Windows executable names, then macOS bundle ids. Each
+ * name is part of the app's id, so a search for the name on the screen finds the row. */
 const NAMES: Record<string, string> = {
   "brave.exe": "Brave",
   "chrome.exe": "Chrome",
@@ -15,11 +15,33 @@ const NAMES: Record<string, string> = {
   "vivaldi.exe": "Vivaldi",
   "vlc.exe": "VLC",
   "zoom.exe": "Zoom",
+
+  "com.apple.facetime": "FaceTime",
+  "com.apple.music": "Music",
+  "com.apple.safari": "Safari",
+  "com.brave.browser": "Brave",
+  "com.google.chrome": "Chrome",
+  "com.hnc.discord": "Discord",
+  "com.microsoft.edgemac": "Edge",
+  "com.microsoft.teams": "Teams",
+  "com.microsoft.teams2": "Teams",
+  "com.operasoftware.opera": "Opera",
+  "com.skype.skype": "Skype",
+  "com.spotify.client": "Spotify",
+  "com.tinyspeck.slackmacgap": "Slack",
+  "com.vivaldi.vivaldi": "Vivaldi",
+  "org.mozilla.firefox": "Firefox",
+  "org.videolan.vlc": "VLC",
+  "us.zoom.xos": "Zoom",
 };
 
-/** ponytail: no name or icon from the executable file. An unknown app shows its file name. */
-export function appName(exe: string) {
-  const stem = exe.replace(/\.exe$/, "");
+/** The name to show for an app. `name` is the running app's own name, which Rust gives on
+ * macOS. Without it: the table, else the file name with no ".exe" (Windows), or the last
+ * part of the bundle id (macOS: "com.example.player" is "Player").
+ * ponytail: no name or icon from the executable file on Windows. */
+export function appName(exe: string, name?: string | null) {
+  if (name) return name;
+  const stem = exe.endsWith(".exe") ? exe.slice(0, -4) : (exe.split(".").pop() ?? exe);
   return NAMES[exe] ?? stem.charAt(0).toUpperCase() + stem.slice(1);
 }
 
