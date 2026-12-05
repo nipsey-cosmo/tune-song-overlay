@@ -64,3 +64,20 @@ windows-core = "0.61"
 
 # macOS (M7). The audio capture and the overlay add their crates here.
 [target.'cfg(target_os = "macos")'.dependencies]
+# Core Audio process taps (M7): the tap, its private aggregate device and the IOProc. Same
+# objc2 family as Tauri's, so there is one copy of the bindings.
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
+# AudioBufferList and AudioStreamBasicDescription for the IOProc and the tap format.
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+# CFString and CFDictionary for the aggregate device description.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFDictionary", "CFArray", "CFNumber"] }
+# NSArray, NSNumber and NSString for CATapDescription.
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSValue", "NSString", "NSUUID"] }
+# NSRunningApplication: an app's bundle id and display name from its process ID.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
+# Retained and AnyThread for the Objective-C objects above.
+objc2 = "0.6.4"
+# proc_pidinfo and proc_pidpath for the process table.
+libc = "0.2"
+# Error type for the Core Audio calls. Tauri already compiles it.
+thiserror = "2"
