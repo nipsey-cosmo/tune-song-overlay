@@ -12,7 +12,7 @@
   --accent-soft: rgba(255, 106, 95, 0.14);
   --ok: #5bc08a;
   --warn: #e3a44a;
-  --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --ui: "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif;
 }
 * {
   box-sizing: border-box;

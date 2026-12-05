@@ -2,7 +2,7 @@
 :root {
   --accent: #ff6a5f;
   --ring: rgba(238, 240, 243, 0.6);
-  --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --ui: "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif;
   --edge: 12px; /* gap between the indicator and the work-area corner */
 }
 html,

@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::audio::{AppInfo, AudioSource, CALL_APPS};
 use crate::history::{List, Songs};
 use crate::settings::Settings;
-use crate::{now_ms, overlay, Capture};
+use crate::{now_ms, overlay, platform, Capture};
 
 /// Flips the heart of a song and returns the new state.
 #[tauri::command]
@@ -42,7 +42,7 @@ pub fn remove_song(app: AppHandle, songs: State<Songs>, key: String) -> Result<(
 }
 
 /// Writes all songs to `tune-songs.csv` in the Downloads folder, shows the file in
-/// Explorer and returns its path.
+/// Explorer (Finder on macOS) and returns its path.
 /// ponytail: a fixed name and no save dialog. `tauri-plugin-dialog` if the user must choose.
 #[tauri::command]
 pub fn export_csv(app: AppHandle, songs: State<Songs>) -> Result<String, String> {
@@ -51,7 +51,7 @@ pub fn export_csv(app: AppHandle, songs: State<Songs>) -> Result<String, String>
     let path = dir.join("tune-songs.csv").display().to_string();
     // The byte order mark tells Excel that the file is UTF-8.
     std::fs::write(&path, format!("\u{FEFF}{csv}")).map_err(|e| format!("{path}: {e}"))?;
-    let _ = shell_open("explorer.exe", &format!("/select,\"{path}\""));
+    let _ = platform::reveal(&path);
     Ok(path)
 }
 
@@ -64,7 +64,7 @@ pub fn open_search(site: String, query: String) -> Result<(), String> {
         "youtube" => "https://www.youtube.com/results?search_query=",
         _ => return Err(format!("unknown site: {site}")),
     };
-    shell_open(&search_url(base, &query), "")
+    platform::open_url(&search_url(base, &query))
 }
 
 /// `base` plus the query, with each byte that isn't a letter or a digit as `%XX`.
@@ -81,36 +81,13 @@ fn search_url(base: &str, query: &str) -> String {
     url
 }
 
-/// Opens a file or a URL as Explorer does. Call it from a command with no `async`: the
-/// main thread has the COM apartment that the shell wants.
-fn shell_open(file: &str, params: &str) -> Result<(), String> {
-    use windows::core::{w, HSTRING, PCWSTR};
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    // SAFETY: the strings live until the call returns.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(file),
-            &HSTRING::from(params),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // The shell returns a number above 32 for success.
-    if result.0 as usize > 32 {
-        Ok(())
-    } else {
-        Err(format!("couldn't open {file}"))
-    }
-}
-
 /// A row of the Apps tab.
 #[derive(Serialize)]
 pub struct AppRow {
+    /// The app's id: the executable name on Windows, the bundle id on macOS.
     exe: String,
+    /// The name to show, or `null` if the app window must find one (DESIGN.md §3.5).
+    name: Option<String>,
     playing: bool,
     /// An app for calls (Teams, Discord, Zoom…).
     call: bool,
@@ -129,6 +106,7 @@ pub fn list_apps(app: AppHandle) -> Result<Vec<AppRow>, String> {
         if !apps.iter().any(|a| &a.exe == exe) {
             apps.push(AppInfo {
                 exe: exe.clone(),
+                name: None,
                 playing: false,
             });
         }
@@ -137,6 +115,7 @@ pub fn list_apps(app: AppHandle) -> Result<Vec<AppRow>, String> {
     let row = |a: AppInfo| AppRow {
         call: CALL_APPS.contains(&a.exe.as_str()),
         exe: a.exe,
+        name: a.name,
         playing: a.playing,
     };
     Ok(apps.into_iter().map(row).collect())
@@ -160,7 +139,8 @@ pub fn finish_welcome(app: AppHandle) -> Result<Settings, String> {
     crate::finish_welcome(&app).map_err(|e| format!("{e:#}"))
 }
 
-/// "Start with Windows" is on. The registry Run key is the only record of it.
+/// "Start with Windows" ("Start at login" on macOS) is on. The registry Run key (the login
+/// item on macOS) is the only record of it.
 #[tauri::command]
 pub fn get_autostart(app: AppHandle) -> bool {
     use tauri_plugin_autostart::ManagerExt;
@@ -168,7 +148,7 @@ pub fn get_autostart(app: AppHandle) -> bool {
     app.autolaunch().is_enabled().unwrap_or(false)
 }
 
-/// Turns "Start with Windows" on or off. Returns the state after the change.
+/// Turns "Start with Windows" ("Start at login") on or off. Returns the state after the change.
 #[tauri::command]
 pub fn set_autostart(app: AppHandle, on: bool) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;

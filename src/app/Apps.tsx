@@ -3,7 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Save, Settings } from "./App";
 import { appName, hue } from "./names";
 
-type AppRow = { exe: string; playing: boolean; call: boolean };
+/** `exe` is the app's id: the executable name on Windows, the bundle id on macOS. `name` is
+ * the name to show, or null if `appName` must find one. */
+type AppRow = { exe: string; name: string | null; playing: boolean; call: boolean };
 
 const MODES = [
   ["only", "Only these apps", "Listen to the apps you tick, nothing else"],
@@ -80,10 +82,10 @@ export function Apps({
                 }
               />
               <span className="ico" style={{ background: `hsl(${hue(app.exe)} 55% 45%)` }}>
-                {appName(app.exe).charAt(0)}
+                {appName(app.exe, app.name).charAt(0)}
               </span>
               <span className="name">
-                {appName(app.exe)}
+                {appName(app.exe, app.name)}
                 <span className="exe">{app.exe}</span>
               </span>
             </label>

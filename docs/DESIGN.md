@@ -1,6 +1,6 @@
 # Tune: design doc
 
-**Draft v0.9 · Windows only · Status: design, pre-M0**
+**Draft v0.10 · Windows and macOS · Status: M0 to M6 built on Windows; M7 (macOS 14.2 or later) built on an Apple Silicon Mac, manual test open**
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | Licence | GPL-3.0 (required because Shazam signature code is adapted from SongRec) |
 | Visual reference | [`docs/mockup.html`](./mockup.html). Open it in a browser. It's the source of truth for how the overlay and app window look. |
 
-A small Windows desktop app that listens to the sound coming out of the apps you choose, and quietly pops up the song name in the bottom-right corner whenever it recognises one, whether that's in a film, a series or a YouTube video.
+A small desktop app for Windows and macOS that listens to the sound coming out of the apps you choose, and quietly pops up the song name in the bottom-right corner whenever it recognises one, whether that's in a film, a series or a YouTube video.
 
 ---
 
@@ -31,9 +31,11 @@ Streaming apps rarely tell you what song is playing in a scene. Shazam can, but 
 
 ### Non-goals (for now)
 
-- macOS support. The audio-capture layer is abstracted so a Mac backend can be added later. **Do not write macOS code.**
+- Linux support, and macOS before 14.2 (process taps arrived in 14.2).
 - Identifying songs from the microphone or the room.
 - Recognising individual browser tabs. Capture works per app, not per tab.
+
+**Decision (M7, 2026-12-05): Tune runs on macOS too.** Adam asked for the port. It is milestone M7 (§9). Windows stays the first platform and keeps its code and its sections; the macOS parts are in "macOS (M7)" subsections of §5.1, §5.2 and §5.5, and in the notes of §3. A Mac needs macOS 14.2 or later. The Apple Silicon build is the one that was tested. The audio-capture layer was abstracted from the start, so the Mac backend sits behind the same `AudioSource` trait.
 
 ---
 
@@ -43,12 +45,14 @@ These are not negotiable. Every component must meet them.
 
 | Rule | Meaning |
 |---|---|
-| **Speaker only** | Audio comes only from WASAPI *process loopback* of the selected apps' output. The app never opens an input device and never asks for microphone permission, so the Windows mic-in-use indicator never lights up. |
+| **Speaker only** | Audio comes only from WASAPI *process loopback* of the selected apps' output. The app never opens an input device and never asks for microphone permission, so the Windows mic-in-use indicator never lights up. On macOS the same rule is met by Core Audio *process taps* of the selected apps (§5.1). |
 | **Your apps only** | Capture is scoped per app. Calls and apps the user hasn't selected (Teams, Discord, Zoom, etc.) are never captured. |
 | **Local detection** | Whether audio is music or speech is decided on-device by a bundled YAMNet model. Anything that isn't music is discarded straight away. |
 | **Fingerprints out** | Only a compact audio fingerprint is sent to the recognition service, never raw audio. |
 | **Memory only** | Audio exists only in a ~12 s in-memory ring buffer that is continuously overwritten. It is never written to disk in release builds. (A debug-only WAV dump for development is allowed, behind `#[cfg(debug_assertions)]`.) |
 | **Always visible** | A small indicator is on screen whenever capture is running. If it isn't there, nothing is being listened to. |
+
+**Decision (M7): the rules are the same on macOS.** The only permission Tune asks for there is "System Audio Recording Only" (`NSAudioCaptureUsageDescription` in `Info.plist`). Tune never asks for the microphone, and never for Screen Recording (ScreenCaptureKit was not used, because it needs that permission). The microphone indicator in the menu bar never lights up. The "Always visible" rule holds with the overlay of §5.5.
 
 **Decision (M5.5): a song clip is not captured audio.** A click on a row's clip control (§3.4) makes one request to Apple's CDN for that clip, as the cover download does. No captured audio leaves the PC, and nothing goes out until the user clicks. WebView2 can keep the clip in its cache on disk. "Memory only" is about the audio that Tune captures; the clip is Apple's public file. Adam accepted this reading on 2026-10-05.
 
@@ -72,14 +76,16 @@ A single overlay window in the bottom-right corner of whichever monitor has the 
 
 Accent colour: `#FF6A5F`. Overlay font: Segoe UI Variable. All motion respects `prefers-reduced-motion`.
 
+**As built (M7): on macOS** the corner is the corner of the screen that has the front app's window, in the visible frame (below the menu bar, above the Dock). When that window fills its screen (a full-screen video), the corner is the real corner of the screen, and a top corner sits below the notch. See §5.5.
+
 ### 3.2 Hearting a song from the card
 
 - Clicking the card (or its heart) toggles the song in **Favourites**. The heart fills in with a tiny scale "pop", and **nothing else happens**: no toast and no "Saved" text.
 - If the song is already a favourite, the card appears with the heart already filled in.
 - Hovering the card pauses its fade-out timer.
-- Clicking must **not** take focus from the video (`WS_EX_NOACTIVATE`), so the player stays fullscreen.
+- Clicking must **not** take focus from the video (`WS_EX_NOACTIVATE`; a non-activating panel on macOS), so the player stays fullscreen.
 - Only the card is clickable, and only while visible. The indicator and the rest of the overlay stay click-through.
-- Hotkey `Ctrl+Alt+H` hearts or un-hearts the most recent match. Songs can also be hearted later from History.
+- Hotkey `Ctrl+Alt+H` (the same keys on a Mac keyboard: Ctrl+Option+H) hearts or un-hearts the most recent match. Songs can also be hearted later from History.
 - **Decision (M5): `Ctrl+Alt+H` shows the card of that song again**, with the new heart. With no card, the user can't see what the hotkey did. "The most recent match" is the last song that got a card in this run of Tune, so the hotkey does nothing between a start and the first song.
 
 ### 3.3 When a song is found again
@@ -108,7 +114,7 @@ Tabs: **History**, **Favourites**, **Apps**, **Settings**.
 - **Search box** (above the lists; hidden on the Apps tab): matches title, artist, album or source app as you type, and highlights the matching text. Tab counts show matches out of the total, e.g. `3/48`.
 - **Sort menu:** Last found (default) · First found · Most found · Title A–Z · Artist A–Z. When sorting by First found, rows show the first found date instead. Search and sort apply to both tabs. The sort choice is remembered between launches.
 - Empty states: "No songs found yet." / "No favourites yet. Click ♡ on a song card to save it here." / "No songs match "…"."
-- Export to CSV: a button on the Settings tab. It writes all songs to `tune-songs.csv` in the Downloads folder and shows the file in Explorer. No save dialog, so no dialog plugin. M6 kept this (Adam did not answer the question; Claude took the default). (Spotify playlist export is a later feature.)
+- Export to CSV: a button on the Settings tab. It writes all songs to `tune-songs.csv` in the Downloads folder and shows the file in Explorer. No save dialog, so no dialog plugin. On macOS the file shows in Finder. M6 kept this (Adam did not answer the question; Claude took the default). (Spotify playlist export is a later feature.)
 
 ### 3.5 Apps tab: choosing what to listen to
 
@@ -119,16 +125,20 @@ Two modes:
 
 Apps are matched by executable name (e.g. `chrome.exe`). Show a "Playing now" marker for apps with an active audio session.
 
+**As built (M7): on macOS** an app is its lowercase bundle id (e.g. `com.google.chrome`), not an executable name, and `settings.json` keeps these ids. Rust gives the display name from the running app (`NSRunningApplication`), and the app window falls back to its table and then to the last part of the id. The default ticks are Safari, Chrome, Edge, Firefox, Brave, Opera, Vivaldi and VLC. The call apps are FaceTime, Discord, Teams (new and classic), Skype, Slack and Zoom: ticked in "All apps except" by default and flagged. An app that is not a Mac app (a daemon or a command-line tool such as `afplay`) shows by its lowercase executable name, and only while it plays: macOS has a dozen silent ones that nobody wants to pick. See §5.1.
+
 **As built (M5).** The list is the apps with an audio session now, plus each app that is ticked in one of the two modes. It reloads each 2 s while the tab is open. A change starts capture again with the new apps. Ticked by default in "Only these apps": Chrome, Edge, Firefox, Brave, Opera, Vivaldi and VLC. A streaming app (Netflix, Prime Video, Disney+) shows in the list when it plays, and the user ticks it there: their executable names are not in the code. An app shows a short name from a small table, or its file name. A call app that plays shows "Playing now", not the mockup's "In a call": Tune can't know that a call is on.
 
 ### 3.6 Tray and settings
 
 - **Tray menu:** Pause / Resume · Identify now · History · Favourites · Settings · Quit. The tray icon mirrors the listening state.
 - **Settings:** card duration, corner position, sensitivity, hotkeys (`Ctrl+Alt+M` pause, `Ctrl+Alt+I` identify now, `Ctrl+Alt+H` heart last match), start with Windows.
+- **As built (M7): on macOS** the switch is "Start at login", and Tune waits in the menu bar, not the tray. The hotkeys are the same keys (Ctrl+Alt on Windows is Ctrl+Option on a Mac keyboard). Tune is an accessory app: no Dock icon and no Cmd+Tab entry (`LSUIElement` in `Info.plist`, and the activation policy set in code, so `tauri dev` has none either).
 - **As built (M5):** card time (2 to 15 s), corner (four choices) and sensitivity (0.2 to 0.8; music plays when the mean score is `1 - sensitivity` or more, so the default 0.5 is M4's threshold). The tray's tooltip says the state ("Tune: listening"); there is one tray icon for all states.
 - **Decision (M5, replaced): the hotkeys are fixed.** Each hotkey registers on its own, so a hotkey that a different app owns does not stop the others. "Start with Windows" arrives in M6 with autostart.
 - **As built (M6): a tray icon for each state.** Rust draws four 32 px icons on the dark square of the app icon: an accent ring (listening), the ring with a dot (hearing music), a grey ring with an accent arc (identifying) and a grey ring (paused). No icon files. The icon changes at the same place as the tooltip.
-- **As built (M6): "Start with Windows"** is a switch on the Settings tab and on the first-run screen, off by default. `tauri-plugin-autostart` writes the Run key of the current user, and that key is the only record: `settings.json` has no field for it. Tune starts with no window, so the autostart needs no argument. Adam did not answer the question about the default; Claude took "off".
+- **As built (M7): a template menu bar icon on macOS.** A coloured icon on a dark square looks out of place in the menu bar, so Rust draws four 36 px *template* images (black, only the alpha counts; the menu bar tints them for light and dark). The four states differ by shape and strength, not by colour: a ring (listening), the ring with a dot (hearing music), a faint ring with a full arc over the top quarter (identifying) and a faint ring (paused). `icon_as_template` is on for macOS only.
+- **As built (M6): "Start with Windows"** (on macOS "Start at login", §5.6) is a switch on the Settings tab and on the first-run screen, off by default. `tauri-plugin-autostart` writes the Run key of the current user, and that key is the only record: `settings.json` has no field for it. Tune starts with no window, so the autostart needs no argument. Adam did not answer the question about the default; Claude took "off".
 - **As built (M6): one Tune at a time** (`tauri-plugin-single-instance`). A second start shows the app window of the first Tune and then stops. A debug build and an installed Tune have the same identifier, so `npm run tauri dev` shows the window of an installed Tune that runs: quit that Tune first.
 - **Decision (2026-11-16): the user can change the three hotkeys.** `settings.json` keeps them as text (`key_identify`, `key_heart`, `key_pause`; the defaults are the keys above). In the Settings tab, a click on a hotkey and then a key press sets a new one. A hotkey needs Ctrl or Alt, and the key is a letter, a digit or an F key. Tune registers the new hotkey before it saves: if a different app owns that hotkey, the old one stays and the tab says why. The tab also marks a hotkey that did not register at the start. The two debug hotkeys stay fixed.
 
@@ -143,6 +153,7 @@ The mockup has no first-run screen. Adam picked the look on 2026-11-23: two step
 - A PC with a `settings.json` from before M6 shows the screen one time, because the field is new.
 - **Step 2 does not scroll as a whole** (Adam, 2026-11-23). The heading stays at the top, and the "Start with Windows" row and the buttons stay at the bottom. Only the app list scrolls, in its own box. Below about 410 px of window height the screen scrolls as a fallback, so each control stays in reach.
 - **Installer (M6):** for the current user, in `%LOCALAPPDATA%\Tune`, with no administrator rights. It shows the GPL and installs `LICENSE` and `yamnet-LICENSE.txt`. The uninstaller removes the `Tune` value of the Run key. Its "delete app data" option removes the WebView2 data (`com.adamtweedie.tune`) but not `%APPDATA%\Tune`, so the song history stays; the README says so.
+- **Installer (M7):** on macOS Tune is an `.app` in a `.dmg`, with no installer and no administrator rights. See §7.
 - A paused Tune has no visible overlay, so `taskkill /PID` with no `/F` does not stop it (seen in the M6 test). The tray's Quit does. A test must send `WM_CLOSE` to the overlay window.
 
 ---
@@ -192,11 +203,33 @@ Threads: one capture thread per selected app, one DSP/classifier worker, and one
 - **Gotcha:** wrap the activation `PROPVARIANT` in `ManuallyDrop`. The `windows` crate's `Drop` for it calls `PropVariantClear`, which frees the blob pointer (our stack) and corrupts the heap (`STATUS_HEAP_CORRUPTION`).
 - Check the Windows build at startup (`RtlGetVersion`, build 19041 = Windows 10 2004 or later). Show a clear message if it's unsupported.
 
+#### macOS (M7)
+
+Code: `audio/macos/{mod,ca,processes,tap,watcher,resample}.rs`. `MacSource` implements `AudioSource`; `audio::PlatformSource` names the source of the platform.
+
+- **Decision (M7): Core Audio process taps** (macOS 14.2 or later). Each tap is `CATapDescription` → process tap → private aggregate device → IOProc. ScreenCaptureKit was not used: it needs the Screen Recording permission, and a process tap needs only "System Audio Recording Only".
+- **One tap for each selected app**, unmuted (the user still hears the app). The tap holds all the audio process objects that the app owns, as a stereo mixdown.
+- **Decision (M7): the aggregate device holds only the tap, and no real device.** Apple's sample adds the default output device as a sub-device for its clock. With a headset, that device has a microphone as an input stream, so the aggregate would bring a microphone in: hard constraint 1. With no device in it, the tap is not tied to one output device either, so it should follow the app when the user switches to headphones (not tested yet, §10).
+- **A tap exists only for an app that plays.** Seen on macOS 26: a tap on a silent app runs no IO cycles. Once it runs, the IO goes on through pauses. The watcher (`watcher.rs`) looks at Core Audio's process list each 2 s, starts a tap for an app that plays, and drops it after 60 s without playing, so silent apps cost nothing. It also makes a new tap when the app's set of process objects changes, when the aggregate device's sample rate changes, or when the IO stalls while the app plays (an audio server restart, say).
+- **Ownership by `responsibility_get_pid_responsible_for_pid`.** Core Audio lists a process object for each process, and a browser plays from helper processes. Chrome's helper is a child of Chrome, but Safari's audio comes from `com.apple.WebKit.GPU`, an XPC service whose parent is launchd, so the parent process doesn't lead to Safari. macOS itself knows which app is responsible for each process, and this call reads it. It is private, but exported by libSystem since macOS 10.14 and used by Chromium and LLDB (risk in §10).
+- **App ids.** An app is its lowercase bundle id; the display name comes from the running app. A process whose owner is not an app (a daemon, or a command-line tool) is its owner's lowercase executable name (`afplay`), and is listed only while it plays.
+- **Decision (M7): "All apps except" takes apps only, and builds from included processes.** It never makes a global tap that excludes some processes, which would be the whole-system mix that hard constraint 2 forbids. FaceTime plays its call audio from `avconferenced`, a daemon that is no app and that no exclusion list names, and a call app could do the same. Each app that is not excluded gets its own tap; a daemon or a tool is left out in this mode. **After the review (M7):** a process is also out when its own bundle id, the bundle id of an `.app` folder its executable sits in, its executable name, or any process above it (parent pid) is excluded. One such process keeps its whole app group out: Discord started from Terminal keeps all of Terminal out. The safe side, as on Windows (`except_roots`). "Only these apps" with Terminal ticked captures what Terminal started, as a Windows process tree does.
+- **Tune's own processes are never listed or captured** (the macOS side of the M5.5 decision). The app window plays clips from WebKit processes. Tune's processes are the ones macOS holds Tune responsible for. Under `tauri dev` the terminal is the responsible process for Tune, and a WebKit process that shares the terminal as its responsible process is counted as Tune's too (handled in `is_tune`).
+- **Decision (M7): resampling is Tune's own on macOS.** A tap delivers the device's rate (44.1, 48, 96 kHz…), unlike Windows, which converts for us (§5.2). `resample.rs` is a pure-Rust polyphase windowed-sinc filter with a Kaiser window: flat to 7 kHz, nothing above 8 kHz (the output Nyquist), about 95 dB of measured alias rejection. YAMNet reads to 7.5 kHz and the Shazam signature to about 5.5 kHz. It allocates everything in `new`, so `process` can run in the IOProc with no allocation, lock or blocking.
+- **Permission.** Tune checks it with TCC's `TCCAccessPreflight` (private, read only, never shows the prompt; the first tap does) and logs a line if the user said no. Capture still starts, because the taps then give silence and work once the user allows Tune and starts it again. The watcher also logs a line when a playing app's tap hears only zeros for 4 s.
+- **Start check.** `tauri.macos.conf.json` sets `minimumSystemVersion` 14.2, so an older Mac gets macOS's own refusal for `Tune.app`. `unsupported()` ("Tune needs macOS 14.2 or later to capture app audio", an `osascript` alert from `platform.rs`) covers a binary that starts with no bundle; the two tap functions are looked up at run time (`dlsym`), so that binary starts on an older macOS.
+- **Watcher (M7).** A tap whose IO does not run is made again after 4 s, then twice as long each time up to 120 s. An app that played in the last 60 s gets its tap back in the same scan when its processes or the output rate change.
+- Hardware test (`cargo test captures -- --ignored --nocapture`): `afplay` (selected, 440 Hz) and `osascript` (not selected, 1000 Hz) play together; the capture must hold the first and not the second. It needs the System Audio Recording permission for the terminal that runs it, and no Python.
+
 ### 5.2 Format and mixing: `audio/mixer.rs`
+
+*This section is Windows. On macOS Tune resamples itself: see "macOS (M7)" in §5.1. The mixer is shared.*
 
 **Decision (M1): Windows does the resample, not `rubato`.** A process-loopback client has no mix format (`GetMixFormat` returns `E_NOTIMPL`), so the audio engine always converts to the format the app asks for. We ask for **16 kHz mono f32** with `AUTOCONVERTPCM | SRC_DEFAULT_QUALITY`: one resample by Windows instead of two, less CPU and one fewer crate. YAMNet and the Shazam signature both expect 16 kHz mono.
 
 Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A mixer thread wakes every 50 ms and adds exactly as many samples as wall-clock time says are due. A stream that is short contributes silence, so the 12 s `History` always stays in real time, even when no selected app plays. A stream more than 0.5 s ahead loses its oldest samples, so clock drift can't build up latency.
+
+**As built (M7): on macOS** the same mixer drains one queue for each tap (`watcher.rs` takes the place of the Windows watcher). The IOProc downmixes to mono, resamples to 16 kHz and pushes into a 2 s queue. A tap that is short contributes silence, as on Windows.
 
 ### 5.3 Music classifier: `classify.rs`
 
@@ -226,7 +259,9 @@ Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A
 - **Clip URL (M5.5):** `Track` has `preview_url`. It is the `uri` of the first `track.hub.actions` item with `"type": "uri"` in Shazam's reply, so it is the clip of the exact track that Shazam found. Tune keeps it only if it starts with `https://audio-ssl.itunes.apple.com/`: the reply is network data, and the app window plays this URL. A track with no Apple Music entry has no such action. Not used: Apple's search API (it finds by text, so it can return a different version of the song), and a Shazam lookup by track key (`404` on 2026-10-05).
 - Network test: `identifies_a_real_song` sends one real fingerprint. It needs `TUNE_TEST_PCM` (see CLAUDE.md) and is skipped without it.
 
-### 5.5 Overlay: `overlay.rs` + `src/overlay/`
+### 5.5 Overlay: `overlay/` + `src/overlay/`
+
+`overlay/mod.rs` holds the state that the rest of the app sets (paused, corner, card box) and builds the window; `overlay/windows.rs` and `overlay/macos.rs` keep it in its corner and show or hide it. The text below is about Windows until "macOS (M7)".
 
 - A Tauri window: no decorations, transparent, always on top, hidden from the taskbar, `focusable: false`, no shadow.
 - Win32 extended style `WS_EX_NOACTIVATE` (plus `WS_EX_TOOLWINDOW`), so it can never take focus, even when clicked.
@@ -243,9 +278,24 @@ Each capture thread pushes into its own lock-free SPSC queue (`ringbuf`, 2 s). A
 - **Corner (M5):** the watcher puts the window in the corner from the settings, and the page gets `data-corner`, so the indicator sits in that corner and the card grows from it. `settings-changed` carries the settings; the overlay reads the corner and the card time.
 - **Close (M5):** there are two windows now, so a close of the overlay (`taskkill` sends one) no longer ends the app by itself. Capture must not run with no indicator (hard constraint 5), so a close of the overlay stops Tune.
 
+#### macOS (M7)
+
+Code: `overlay/macos.rs`. AppKit runs on the main thread only. The panel lives in a main-thread `thread_local`, and the watcher thread only asks the main thread to run a tick (`run_on_main_thread`), so no AppKit object crosses threads.
+
+- **Decision (M7): the window becomes a non-activating panel.** After Tauri builds the window, `object_setClass` swaps its class to `TuneOverlayPanel`, an `NSPanel` subclass that cannot become key or main. `NonactivatingPanel` is in its style mask, so a click on the card goes to the webview and Tune stays in the background. The swap is safe because the new class adds no instance variables; a size check fails the start with a message if tao's class is ever smaller, instead of crashing.
+- **Decision (M7): own code, not `tauri-nspanel`.** It is the same trick. Ours is about 100 lines; the crate is about 2,900.
+- **Never use Tauri setters on the overlay after creation** (the macOS side of the Win32 rule above). tao's `show()` calls `makeKeyAndOrderFront`. The panel is shown with `orderFrontRegardless`, hidden with `orderOut`, and moved with `setFrameOrigin`, all through AppKit.
+- **Level and Spaces.** The window level is the status window level: above the menu bar and the Dock, so above a full-screen video, and below pop-up menus, so another app's menu still opens over the card. The collection behaviour is `canJoinAllSpaces` + `fullScreenAuxiliary` + `stationary` + `ignoresCycle`: every Space, over full-screen apps, fixed in Mission Control and out of Cmd+`. The panel does not hide when the app deactivates, and "Hide" does not hide it (hard constraint 5).
+- **Accessory app.** `LSUIElement` in `Info.plist` and the accessory activation policy in code (for `tauri dev`, which has no bundle) mean no Dock icon.
+- **Which screen.** The screen that holds the top normal-level window of the front app. The front app comes from `NSWorkspace.frontmostApplication`, its window from `CGWindowListCopyWindowInfo`, which gives bounds and owners with no Screen Recording permission (only titles need it). A window under 100 pt in either size is not counted. With no window, the main screen.
+- **Full screen.** A front window that fills its screen means full screen. The corner is then the real corner of the screen, and a top corner sits below the notch (`safeAreaInsets`). Otherwise the corner is in the visible frame.
+- **Click-through** is `ignoresMouseEvents`. The watcher reads the cursor with `NSEvent.mouseLocation`: each 30 ms while a card shows, each 250 ms otherwise, as on Windows. Placement runs each 250 ms. `accept_first_mouse` is on, so the first click reaches the heart although the window is never key.
+- **Launch activation.** tao activates the app when it finishes launching, and Tauri has no switch for that. In 5 s after the start, if Tune is active and has no key window, Tune hands activation back to the app that was in front. (The first-run screen is a key window, so Tune stays in front then.)
+- **Tray.** The menu bar icon is a template image (§3.6).
+
 ### 5.6 Storage: `history.rs`
 
-SQLite via `rusqlite` in `%APPDATA%\Tune\tune.db`. Song details only, never audio. One table:
+SQLite via `rusqlite` in `%APPDATA%\Tune\tune.db` (on macOS `~/Library/Application Support/Tune/tune.db`; Tauri's `data_dir` plus `Tune`, so settings and cover art are there too). Song details only, never audio. One table:
 
 ```sql
 CREATE TABLE songs (
@@ -279,6 +329,7 @@ ALTER TABLE songs ADD COLUMN preview_url TEXT;   -- Apple's clip of the song
 - **Heart** sets `favourited_at`; un-heart clears it. `toggle_favourite(key)` returns the new state.
 - **Cover art** is cached on first find to `%APPDATA%\Tune\art\`. **Decision (M3):** M3 stores `art_url` only. The download and the cache arrive in M5, with the first screen that shows cover art.
 - **Cover art as built (M5):** after a find, Tune downloads `art_url` to `art\<track key>.jpg` and puts the path in `art_path`. At each start it does the same for each row that has a URL and no path (songs from before M5, or a download that failed). The request goes to the URL in Shazam's reply and carries no audio. Checks: `https` only, an `image/…` content type, 2 MB at most, and only letters and digits of the key in the file name. The app window shows the files through Tauri's asset protocol, which may read `art\` and nothing else. A song with no cover shows the mockup's coloured record.
+- **Autostart on macOS (M7):** `tauri-plugin-autostart` writes a LaunchAgent for the user. Not exercised yet (§10).
 - **Remove** deletes the row and the cover file.
 - **CSV:** SQLite formats the times (`strftime`, local time). A field that starts with `=`, `+`, `-` or `@` gets a `'` in front, so a spreadsheet does not run a song name as a formula.
 - Use simple numbered migrations (`PRAGMA user_version`).
@@ -336,8 +387,9 @@ Expect roughly 40–60 recognition calls for a 2-hour film.
 | Layer | Choice |
 |---|---|
 | Shell | Tauri v2 |
-| Backend | Rust (stable, MSVC toolchain), Tokio |
-| Audio capture | `windows` crate (process loopback, audio sessions); Windows resamples to 16 kHz mono |
+| Backend | Rust (stable; MSVC toolchain on Windows), Tokio |
+| Audio capture | Windows: `windows` crate (process loopback, audio sessions); Windows resamples to 16 kHz mono. macOS (M7): `objc2-core-audio` and `objc2-core-audio-types` (process taps, aggregate device, IOProc), `objc2-core-foundation`, `objc2-foundation`, `objc2-app-kit` (running apps), `objc2-core-graphics` (window list), `objc2`, `libc` (process table), `thiserror`; Tune resamples (`resample.rs`) |
+| Overlay (macOS, M7) | `objc2` + `objc2-app-kit`: an `NSPanel` subclass, no `tauri-nspanel`. The `objc2` family is the one Tauri compiles, so there is one copy of the bindings. |
 | DSP | `ringbuf` (lock-free SPSC queues) |
 | Classifier | YAMNet ONNX via `ort` (ONNX Runtime, a static library that the build downloads) |
 | Recognition | SongRec-derived Shazam signature (`rustfft`, `crc32fast`, `base64`) + `reqwest` with Windows' own TLS (`native-tls`), `serde_json`, `uuid` |
@@ -345,7 +397,8 @@ Expect roughly 40–60 recognition calls for a 2-hour film.
 | Frontend | React + TypeScript (strict) + Vite, `@tauri-apps/api` (events and commands) |
 | Tauri plugins | tray-icon, global-shortcut, autostart and single-instance (M6, both used from Rust only, so no npm package). The `protocol-asset` feature shows the cover files (it adds the `http-range` crate). |
 | Versions | The `tauri` crate and `@tauri-apps/api` must have the same minor version, or `npm run tauri build` stops ("Found version mismatched Tauri packages"). **Decision (M6): stay on Tauri 2.11.** `tauri` 2.12 needs `windows` 0.62, and Tune's capture and overlay code uses 0.61 (one copy of the bindings, see §5.1); a try with 2.12 stopped at an `HWND` type error in `overlay.rs`. So `package.json` has `@tauri-apps/api` `~2.11.1`, and `Cargo.toml` has `tauri-plugin-single-instance` `~2.4.5` and `tauri-plugin-autostart` `~2.5.1`, the last versions for Tauri 2.11. Move to 2.12 as one change: `tauri`, the two plugins, `windows` 0.62 and `@tauri-apps/api` together. |
-| Packaging | NSIS installer via the Tauri bundler. Unsigned (SmartScreen warning is acceptable for an OSS project). |
+| Packaging | Windows: NSIS installer via the Tauri bundler. Unsigned (SmartScreen warning is acceptable for an OSS project). macOS (M7): `.app` and `.dmg` (`tauri.macos.conf.json`, `icons/icon.icns`, `Info.plist`), ad-hoc signed by the linker and not notarised, because an Apple Developer ID costs money. Gatekeeper warns on the first open; the user opens it with right-click → Open, or in System Settings → Privacy & Security. |
+| Tauri features (macOS, M7) | `macos-private-api` (and `macOSPrivateApi` in `tauri.conf.json`) lets the webview window be transparent on macOS. It is in the shared feature list, not a macOS-only entry, because `macOSPrivateApi` is in the shared `tauri.conf.json`, and the Tauri build checks that the config and the crate features agree. It changes nothing on Windows. |
 
 ### Costs
 
@@ -374,13 +427,21 @@ tune-song-overlay/
 │  ├─ src/
 │  │  ├─ main.rs                # start, tray, hotkeys, classifier worker, identify
 │  │  ├─ commands.rs            # Tauri commands
+│  │  ├─ platform.rs            # error box, open URL, reveal file (Windows and macOS)
 │  │  ├─ audio/
-│  │  │  ├─ mod.rs              # AudioSource trait
+│  │  │  ├─ mod.rs              # AudioSource trait, PlatformSource, default and call app lists
 │  │  │  ├─ windows/
 │  │  │  │  ├─ mod.rs           # WindowsSource, Windows build check
 │  │  │  │  ├─ process_loopback.rs
 │  │  │  │  ├─ sessions.rs      # list apps playing audio
 │  │  │  │  └─ watcher.rs       # app start/stop + mixer tick
+│  │  │  ├─ macos/              # M7
+│  │  │  │  ├─ mod.rs           # MacSource, macOS version check, TCC preflight
+│  │  │  │  ├─ ca.rs            # Core Audio property calls
+│  │  │  │  ├─ processes.rs     # audio processes grouped by responsible app
+│  │  │  │  ├─ tap.rs           # process tap + private aggregate + IOProc
+│  │  │  │  ├─ watcher.rs       # tap per playing app + mixer tick
+│  │  │  │  └─ resample.rs      # polyphase resampler to 16 kHz
 │  │  │  ├─ mixer.rs            # mix + 12 s History
 │  │  │  └─ dump.rs             # debug-only WAV dump
 │  │  ├─ classify.rs            # YAMNet: log-mel patch + Music score
@@ -390,21 +451,27 @@ tune-song-overlay/
 │  │  ├─ engine.rs              # when to ask Shazam, what is a new find
 │  │  ├─ history.rs             # SQLite: upsert, list, search, sort, CSV
 │  │  ├─ settings.rs            # settings.json
-│  │  └─ overlay.rs             # positioning, NOACTIVATE, click-through
+│  │  └─ overlay/
+│  │     ├─ mod.rs              # shared state (paused, corner, card box), window builder
+│  │     ├─ windows.rs          # positioning, NOACTIVATE, click-through
+│  │     └─ macos.rs            # M7: NSPanel, level, Spaces, screen, click-through
 │  ├─ capabilities/overlay.json # both windows may listen for events, nothing more
 │  ├─ models/                   # yamnet.onnx + yamnet-LICENSE.txt (Apache-2.0)
-│  └─ tauri.conf.json
+│  ├─ tauri.conf.json
+│  ├─ tauri.macos.conf.json     # M7: app + dmg bundle, icns icon
+│  ├─ Info.plist                # M7: NSAudioCaptureUsageDescription, LSUIElement
+│  └─ icons/icon.icns           # M7
 ├─ overlay.html, app.html       # one page for each window
 └─ src/
    ├─ overlay/                  # indicator + card
-   └─ app/                      # App (tabs, search, sort), SongList, usePreview (song clip), Apps, Settings
+   └─ app/                      # App (tabs, search, sort), SongList, usePreview (song clip), Apps, Settings, platform.ts (isMac, wording for the platform), names.ts (app names)
 ```
 
 ---
 
 ## 9. Milestones
 
-Build **one milestone at a time**. Each ends with a manual check that the user runs on Windows.
+Build **one milestone at a time**. Each ends with a manual check that the user runs on Windows (M7: on a Mac).
 
 | # | Goal | Done when |
 |---|---|---|
@@ -416,6 +483,7 @@ Build **one milestone at a time**. Each ends with a manual check that the user r
 | **M5** | **App window.** History / Favourites tabs with Found ×N, search + sort, cover art cache, Apps tab (both modes), settings, heart hotkey, remove song, CSV export. | Matches `docs/mockup.html`. |
 | **M5.5** | **Song clip.** A control on each History and Favourites row plays Apple's free clip of that song. Tune never captures its own process tree. | A film plays, Tune finds a song, and a click on that row's control plays the same song. A second click stops it. With "All apps except" on, the clip makes no card and no new find. |
 | **M6** | **Ship.** NSIS installer, autostart, first-run screen explaining what's captured and what's sent, README with screenshots. | A clean install on another Windows machine works. |
+| **M7** | **macOS port.** Windows code behind `cfg(windows)`. macOS: Core Audio process taps of the selected apps, a non-activating `NSPanel` overlay, app names from bundle ids, a template menu bar icon, `.app` + `.dmg`. | A film plays in Safari and in Chrome, full screen, on a Mac. The indicator shows. A song gets a card. A click on the heart saves it **without leaving full screen**. A call app that is not selected (FaceTime, Teams, Zoom) is absent from the capture. The microphone indicator never lights up. |
 
 ---
 
@@ -433,6 +501,13 @@ Build **one milestone at a time**. Each ends with a manual check that the user r
 | Autostart path with a space | Low | Not checked on a real PC. `tauri-plugin-autostart` 2.5.1 writes the exe path to the Run key with no quotes (seen in the M6 test). A Windows user name with a space puts a space in `%LOCALAPPDATA%\Tune\tune.exe`. Windows normally finds such a path, but check it in the clean-install test. Fix if seen: write the Run key value in Tune with quotes, or move to Tauri 2.12 and the newer plugin. |
 | Process loopback on older Windows 10 | Medium | Check the build at startup; show a clear message. |
 | Exclusive-fullscreen apps hide the overlay | Low | Rare for video players; accept. |
+| macOS private APIs change | Medium | Two are private: `responsibility_get_pid_responsible_for_pid` (which app owns a process) and TCC's `TCCAccessPreflight` (the permission check). Both are stable for years and used by other software. If the first changes, apps' helpers show as separate entries; if the second changes, the permission log line goes, and capture is the same. |
+| The overlay class swap depends on tao's window class (macOS) | Medium | `object_setClass` is safe only if the new class needs no more memory than tao's. A size check fails the start with a message instead of crashing. A new tao may add behaviour the swap drops (it adds only `focusable` and a `sendEvent:` override today). Check on each Tauri upgrade. |
+| A player with a higher non-native full screen covers the overlay (macOS) | Low | The overlay is at the status window level. Not seen. Accept, as for exclusive full screen on Windows. |
+| Output device switches and several displays on macOS | Medium | Not tested on a real Mac yet: headphones or Bluetooth connecting while an app plays (the tap has no device, so it should survive), and the corner on a second display. The watcher makes a new tap if the rate changes or the IO stalls. Test before calling M7 done. |
+| macOS autostart (LaunchAgent) | Low | Not exercised yet. |
+| The permission prompt names the terminal under `tauri dev` (macOS) | Low | macOS asks for the app that is responsible for Tune, which is the terminal. Allow the terminal in System Settings → Privacy & Security → Screen & System Audio Recording for development. An installed Tune asks in its own name. |
+| The app is unsigned (macOS) | Low | Gatekeeper warns on the first open; the README says how to open it. No notarisation, because a Developer ID costs money. |
 | Unofficial Shazam API breaks | Low | Shazam code is isolated behind the `Recogniser` trait; track SongRec for fixes. Show a clear "recognition unavailable" state rather than failing silently. |
 
 **Open questions**

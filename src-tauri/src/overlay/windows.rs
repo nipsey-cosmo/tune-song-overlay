@@ -1,20 +1,19 @@
-//! The corner overlay window (DESIGN.md §5.5).
+//! The overlay on Windows (DESIGN.md §5.5).
 //!
 //! Tauri builds the window; after that, every show, hide, move and restyle goes through Win32.
 //! tao caches window flags and re-applies all of them on any setter call, and its `show()`
 //! uses `SW_SHOW`, which activates the window. Calling Win32 directly keeps every change
 //! non-activating, so the overlay can never knock a video out of fullscreen.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use tauri::{App, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{App, AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 
-use crate::settings::Corner;
+use super::{build, CARD, CORNER, LABEL, PAUSED, SIZE};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -26,9 +25,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
-const LABEL: &str = "overlay";
-/// Logical px. Room for the song card; the unused area is transparent and click-through.
-const SIZE: (i32, i32) = (320, 96);
 /// ponytail: polls the foreground window instead of a SetWinEventHook. A few cheap Win32
 /// calls per tick; switch to the hook if this ever shows up in a profile.
 const POLL: Duration = Duration::from_millis(250);
@@ -48,18 +44,7 @@ const EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
     WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0,
 );
 
-// ponytail: global flag until the engine owns the running/paused state (M4).
-static PAUSED: AtomicBool = AtomicBool::new(false);
-/// The corner of the work area that the overlay sits in: bit 0 is left, bit 1 is top.
-static CORNER: AtomicU8 = AtomicU8::new(0);
-/// The card's box in CSS px from the window's top-left corner: [left, top, right, bottom].
-/// `None` while the card is hidden.
-static CARD: Mutex<Option<[f32; 4]>> = Mutex::new(None);
-
-/// Call this before `App::run`, not from a `setup` hook or with an `AppHandle`. Only then
-/// does Tauri make the window directly and return a WebView2 failure. On the other paths it
-/// only logs the failure, `build()` returns `Ok`, and the first `hwnd()` fails with "the
-/// underlying handle is not available".
+/// See `overlay::create`.
 pub fn create(app: &App) -> anyhow::Result<()> {
     let start = Instant::now();
     let mut told = false;
@@ -85,59 +70,15 @@ pub fn create(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn build(app: &App) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("overlay.html".into()))
-        .title("Tune")
-        .inner_size(SIZE.0.into(), SIZE.1.into())
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        // Makes tao's own cached styles include WS_EX_NOACTIVATE too.
-        .focusable(false)
-        // The watcher positions it, then shows it with SW_SHOWNOACTIVATE.
-        .visible(false)
-        .build()
-}
-
-pub fn is_paused() -> bool {
-    PAUSED.load(Ordering::Relaxed)
-}
-
-/// Hides the indicator while paused (hard constraint 5). The caller stops capture before
-/// hiding and shows the indicator before capture starts again.
-pub fn set_paused(app: &AppHandle, paused: bool) {
-    PAUSED.store(paused, Ordering::Relaxed);
-    if paused {
-        set_card(None);
-    }
-    let _ = app.emit("state-changed", if paused { "paused" } else { "listening" });
+/// Shows or hides the window at once, without activating it. The watcher also enforces
+/// this every tick.
+pub fn show(app: &AppHandle, visible: bool) {
     if let Some(hwnd) = app.get_webview_window(LABEL).and_then(|w| w.hwnd().ok()) {
-        // Immediate feedback; the watcher also enforces this every tick.
         // SAFETY: plain Win32 call on our own live window handle.
         unsafe {
-            let _ = ShowWindowAsync(hwnd, if paused { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            let _ = ShowWindowAsync(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
     }
-}
-
-/// The watcher moves the window on its next tick.
-pub fn set_corner(corner: Corner) {
-    let bits = match corner {
-        Corner::BottomRight => 0,
-        Corner::BottomLeft => 1,
-        Corner::TopRight => 2,
-        Corner::TopLeft => 3,
-    };
-    CORNER.store(bits, Ordering::Relaxed);
-}
-
-/// The overlay says where its card is, or `None` when the card hides.
-pub fn set_card(rect: Option<[f32; 4]>) {
-    *CARD.lock().unwrap_or_else(|e| e.into_inner()) = rect;
 }
 
 fn watch(app: &AppHandle, hwnd: HWND) {

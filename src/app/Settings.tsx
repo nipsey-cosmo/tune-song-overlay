@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Save, Settings } from "./App";
+import { AUTOSTART, TRAY } from "./platform";
 
 const CORNERS = [
   ["bottom-right", "Bottom right"],
@@ -31,7 +32,8 @@ function modifiers(e: React.KeyboardEvent): string[] {
   );
 }
 
-/** "Start with Windows". Rust keeps it with Windows, not in settings.json, so it has its own
+/** "Start with Windows" ("Start at login" on macOS). Rust keeps it with the system (the
+ * registry, or a login item on macOS), not in settings.json, so it has its own
  * commands. The box shows Rust's answer, so on an error it keeps the old state. */
 export function useAutostart() {
   const [on, setOn] = useState(false);
@@ -166,8 +168,10 @@ export function SettingsTab({ settings, save }: { settings: Settings; save: Save
       </div>
       <label className="field">
         <span>
-          Start with Windows
-          <small role="status">{autostart.error || "Tune starts in the tray, with no window"}</small>
+          {AUTOSTART}
+          <small role="status">
+            {autostart.error || `Tune starts in the ${TRAY}, with no window`}
+          </small>
         </span>
         <input
           type="checkbox"

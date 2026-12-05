@@ -10,16 +10,37 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# protocol-asset lets the app window show the cached cover art files (M5).
-tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+# protocol-asset lets the app window show the cached cover art files (M5). macos-private-api
+# lets the overlay window be transparent on macOS (M7); it changes nothing on Windows.
+tauri = { version = "2", features = ["tray-icon", "protocol-asset", "macos-private-api"] }
 tauri-plugin-global-shortcut = "2.3.2"
 # A second start of Tune shows the first one's app window instead of a second Tune (M6).
 # The two plugins' newer versions need Tauri 2.12, and Tauri 2.12 needs windows 0.62.
 tauri-plugin-single-instance = "~2.4.5"
-# "Start with Windows" (M6): the registry Run key, with no file of our own.
+# "Start with Windows" (M6): the registry Run key, with no file of our own. On macOS it is a
+# login item ("Start at login").
 tauri-plugin-autostart = "~2.5.1"
 anyhow = "1"
 ringbuf = "0.5.2"
+# Shazam client (M2). native-tls is the system's own TLS (schannel on Windows, Security.framework
+# on macOS), so there is no C build.
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json"] }
+# FFT for the Shazam signature.
+rustfft = "6.4.1"
+# Tauri already compiles serde too. The settings file and the command replies use it (M5).
+serde = { version = "1", features = ["derive"] }
+# Tauri already compiles the next four; the Shazam signature and request use them.
+serde_json = "1.0.151"
+uuid = { version = "1.27.0", features = ["v4"] }
+crc32fast = "1.5.2"
+base64 = "0.22"
+# Song history (M3). `bundled` compiles SQLite in, so there is no system DLL to find.
+rusqlite = { version = "0.40", features = ["bundled"] }
+# ONNX Runtime for the YAMNet music classifier (M4). The build downloads a prebuilt static
+# library and links it in, so there is no DLL. A release candidate, so the version is exact.
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "download-binaries", "tls-native"] }
+
+[target.'cfg(windows)'.dependencies]
 # Same version as Tauri's, so there is one copy of the bindings and HWND types match.
 windows = { version = "0.61", features = [
   "Wdk_System_SystemServices",
@@ -40,19 +61,28 @@ windows = { version = "0.61", features = [
 ] }
 # Needed by windows' #[implement] macro (COM completion handler).
 windows-core = "0.61"
-# Shazam client (M2). native-tls is Windows' own TLS (schannel), so there is no C build.
-reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json"] }
-# FFT for the Shazam signature.
-rustfft = "6.4.1"
-# Tauri already compiles serde too. The settings file and the command replies use it (M5).
-serde = { version = "1", features = ["derive"] }
-# Tauri already compiles the next four; the Shazam signature and request use them.
-serde_json = "1.0.151"
-uuid = { version = "1.27.0", features = ["v4"] }
-crc32fast = "1.5.2"
-base64 = "0.22"
-# Song history (M3). `bundled` compiles SQLite in, so there is no system DLL to find.
-rusqlite = { version = "0.40", features = ["bundled"] }
-# ONNX Runtime for the YAMNet music classifier (M4). The build downloads a prebuilt static
-# library and links it in, so there is no DLL. A release candidate, so the version is exact.
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "download-binaries", "tls-native"] }
+
+# macOS (M7). The audio capture and the overlay add their crates here.
+[target.'cfg(target_os = "macos")'.dependencies]
+# Core Audio process taps and the overlay panel (M7). Same objc2 family as Tauri's, so
+# there is one copy of the bindings.
+# The tap, its private aggregate device and the IOProc.
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
+# AudioBufferList and AudioStreamBasicDescription for the IOProc and the tap format.
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+# CFString and CFDictionary for the aggregate device description; the window list is a CFArray.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFDictionary", "CFArray", "CFNumber"] }
+# NSArray, NSNumber and NSString for CATapDescription, the window list and the screen geometry.
+# NSBundle reads the bundle id of the app folder that holds a process's executable.
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSGeometry", "NSString", "NSUUID", "NSValue"] }
+# NSRunningApplication (an app's bundle id and name), and NSPanel, NSScreen, NSEvent,
+# NSWorkspace and NSApplication for the overlay window.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSApplication", "NSEvent", "NSGraphics", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace"] }
+# The front app's window list, to find the screen the user works on. Needs no permission.
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGWindow"] }
+# Retained and AnyThread for the Objective-C objects, and the overlay's panel class.
+objc2 = "0.6.4"
+# proc_pidinfo and proc_pidpath for the process table.
+libc = "0.2"
+# Error type for the Core Audio calls. Tauri already compiles it.
+thiserror = "2"

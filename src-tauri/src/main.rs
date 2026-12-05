@@ -1,4 +1,4 @@
-// No console window in release builds.
+// No console window in release builds. Only Windows has a subsystem; other targets ignore it.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
@@ -7,6 +7,7 @@ mod commands;
 mod engine;
 mod history;
 mod overlay;
+mod platform;
 mod recognise;
 mod settings;
 
@@ -23,8 +24,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-use audio::windows::WindowsSource;
-use audio::{AudioSource, History};
+use audio::{AudioSource, History, PlatformSource};
 use classify::Yamnet;
 use engine::Engine;
 use history::Songs;
@@ -57,22 +57,20 @@ static LAST: Mutex<Option<Track>> = Mutex::new(None);
 
 /// Capture state shared by the tray, hotkeys and commands.
 struct Capture {
-    source: Mutex<WindowsSource>,
+    source: Mutex<PlatformSource>,
     history: Arc<History>,
 }
 
-/// `%APPDATA%\Tune`: the song database, the settings file and the cover art.
+/// `%APPDATA%\Tune` (`~/Library/Application Support/Tune` on macOS): the song database, the
+/// settings file and the cover art.
 struct DataDir(PathBuf);
 
 /// The tray's Pause / Resume item. Ctrl+Alt+M changes its text too.
 struct PauseItem(MenuItem<tauri::Wry>);
 
 fn main() {
-    if let Some(build) = audio::windows::unsupported_build() {
-        fail(&format!(
-            "Tune needs Windows 10 version 2004 or later to capture app audio.\n\
-             This PC runs build {build}."
-        ));
+    if let Some(msg) = audio::unsupported() {
+        fail(&msg);
     }
 
     let app = tauri::Builder::default()
@@ -113,7 +111,13 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .map_err(anyhow::Error::from)
-        .and_then(|app| start(&app).map(|()| app));
+        .and_then(|#[allow(unused_mut)] mut app| {
+            // No Dock icon or Cmd+Tab entry, as `LSUIElement` in Info.plist says. Also for
+            // `tauri dev`, which has no bundle. tao applies it when the app finishes launching.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            start(&app).map(|()| app)
+        });
     match app {
         Ok(app) => app.run(|_, _| {}),
         Err(e) => fail(&format!("Tune failed to start: {e:#}")),
@@ -134,12 +138,12 @@ fn start(app: &App) -> anyhow::Result<()> {
     overlay::set_corner(settings.corner);
     let welcomed = settings.welcomed;
     app.manage(Mutex::new(settings));
-    // The app window can show the cover files in `art\` and no other file.
+    // The app window can show the cover files in `art` and no other file.
     app.asset_protocol_scope().allow_directory(&art, false)?;
     app.manage(DataDir(dir));
     let history = Arc::new(History::new());
     app.manage(Capture {
-        source: Mutex::new(WindowsSource::new(history.clone())),
+        source: Mutex::new(PlatformSource::new(history.clone())),
         history,
     });
     app.manage(Shazam::new()?);
@@ -359,14 +363,22 @@ fn tray_state(app: &AppHandle, state: &str) {
             state
         };
         let _ = tray.set_tooltip(Some(format!("Tune: {text}")));
-        let _ = tray.set_icon(Some(Image::new_owned(tray_icon(state), 32, 32)));
+        let _ = tray.set_icon(Some(Image::new_owned(tray_icon(state), TRAY_PX, TRAY_PX)));
     }
 }
+
+/// The tray icon's size in px.
+#[cfg(not(target_os = "macos"))]
+const TRAY_PX: u32 = 32;
+/// The menu bar shows icons 18 pt high, so 36 px is sharp on a 2x screen.
+#[cfg(target_os = "macos")]
+const TRAY_PX: u32 = 36;
 
 /// The tray icon for a state, as 32x32 RGBA: the app icon (`icons/icon.svg`) at 1/16
 /// scale. Drawn here, so there are no icon files to keep in step with the states.
 /// listening: accent ring. music: accent ring and dot. identifying: muted ring with an
 /// accent arc over the top quarter. paused: muted ring.
+#[cfg(not(target_os = "macos"))]
 fn tray_icon(state: &str) -> Vec<u8> {
     const GROUND: [f32; 3] = [20.0, 22.0, 28.0];
     const ACCENT: [f32; 3] = [255.0, 106.0, 95.0];
@@ -409,6 +421,43 @@ fn tray_icon(state: &str) -> Vec<u8> {
     rgba
 }
 
+/// The menu bar icon for a state, as 36x36 RGBA. A coloured icon on a dark square looks
+/// out of place in the macOS menu bar, so this is a template image: the menu bar tints it
+/// for light and dark, and only the alpha counts. The states differ in shape and strength
+/// instead of colour. listening: ring. music: ring and dot. identifying: faint ring with a
+/// full arc over the top quarter. paused: faint ring.
+#[cfg(target_os = "macos")]
+fn tray_icon(state: &str) -> Vec<u8> {
+    const FAINT: f32 = 0.35;
+    // As in the Windows icon: coverage from the signed distance to the shape's edge.
+    let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
+    let mut rgba = Vec::with_capacity(36 * 36 * 4);
+    for y in 0..36 {
+        for x in 0..36 {
+            let (dx, dy) = (x as f32 - 17.5, y as f32 - 17.5);
+            let r = dx.hypot(dy);
+            // The ring: radius 12, 3.5 px (1.75 pt) wide, like a menu bar symbol's stroke.
+            let ring = cover((r - 12.0).abs() - 1.75);
+            let strength = match state {
+                "listening" | "music" => 1.0,
+                "identifying" => {
+                    let off_arc = (dx.atan2(-dy).abs() - std::f32::consts::FRAC_PI_4) * r;
+                    FAINT + (1.0 - FAINT) * cover(off_arc)
+                }
+                _ => FAINT,
+            };
+            let dot = if state == "music" {
+                cover(r - 5.0)
+            } else {
+                0.0
+            };
+            let alpha = (ring * strength).max(dot);
+            rgba.extend([0, 0, 0, (alpha * 255.0).round() as u8]);
+        }
+    }
+    rgba
+}
+
 /// Unix time in ms, as the `songs` table keeps it.
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -418,18 +467,8 @@ fn now_ms() -> i64 {
 
 /// Shows an error box (there's no console in release) and exits.
 fn fail(msg: &str) -> ! {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
     eprintln!("{msg}");
-    // SAFETY: a plain modal message box with no owner window.
-    unsafe {
-        MessageBoxW(
-            None,
-            &HSTRING::from(msg),
-            &HSTRING::from("Tune"),
-            MB_OK | MB_ICONERROR,
-        )
-    };
+    platform::error_box(msg);
     std::process::exit(1);
 }
 
@@ -604,7 +643,7 @@ fn heart_last(app: &AppHandle) {
     }
 }
 
-/// Saves a song's cover in `art\` and puts the path in the song's row (DESIGN.md §5.6).
+/// Saves a song's cover in `art` and puts the path in the song's row (DESIGN.md §5.6).
 /// The URL comes from Shazam's reply, and the request carries no audio.
 async fn cache_art(app: &AppHandle, key: &str, url: &str) {
     match download_art(app, key, url).await {
@@ -660,7 +699,9 @@ fn tray(app: &App) -> tauri::Result<()> {
     TrayIconBuilder::with_id("tune")
         .tooltip("Tune")
         // `start` sets the state's icon soon after.
-        .icon(Image::new_owned(tray_icon("paused"), 32, 32))
+        .icon(Image::new_owned(tray_icon("paused"), TRAY_PX, TRAY_PX))
+        // macOS: the menu bar tints the icon for light and dark (see `tray_icon`).
+        .icon_as_template(cfg!(target_os = "macos"))
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -676,7 +717,7 @@ fn tray(app: &App) -> tauri::Result<()> {
 
 /// Three hotkeys from the settings: identify the song now, flip the heart of the last song,
 /// and pause. Debug builds only: Ctrl+Alt+D writes the last 10 s of captured audio to a
-/// WAV in %TEMP%, and Ctrl+Alt+T shows a test card.
+/// WAV in the temp folder, and Ctrl+Alt+T shows a test card.
 fn hotkeys(app: &App) -> anyhow::Result<()> {
     use tauri_plugin_global_shortcut::{Builder, GlobalShortcutExt, ShortcutState};
     #[cfg(debug_assertions)]
@@ -768,6 +809,7 @@ fn dump_wav(app: &AppHandle) {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn each_state_has_its_own_tray_icon() {
         let pixel = |icon: &[u8], x: usize, y: usize| {
@@ -788,6 +830,33 @@ mod tests {
         assert_eq!(pixel(identifying, 16, 8), [0xFF, 0x6A, 0x5F, 0xFF]);
         assert_eq!(pixel(identifying, 16, 23), [0x8C, 0x93, 0xA1, 0xFF]);
         assert_eq!(pixel(paused, 16, 8), [0x8C, 0x93, 0xA1, 0xFF]);
+        for (i, a) in icons.iter().enumerate() {
+            for b in &icons[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn each_state_has_its_own_menu_bar_icon() {
+        let alpha = |icon: &[u8], x: usize, y: usize| icon[(y * 36 + x) * 4 + 3];
+        let icons = ["listening", "music", "identifying", "paused"].map(tray_icon);
+        for icon in &icons {
+            assert_eq!(icon.len(), 36 * 36 * 4);
+            // Transparent in the corner, and black, as a template image is.
+            assert_eq!(alpha(icon, 0, 0), 0);
+            assert!(icon.chunks(4).all(|p| p[..3] == [0, 0, 0]));
+        }
+        let [listening, music, identifying, paused] = &icons;
+        // The dot shows only for music.
+        assert_eq!(alpha(music, 18, 18), 255);
+        assert_eq!(alpha(listening, 18, 18), 0);
+        // On the ring, at the top and at the bottom.
+        assert_eq!(alpha(listening, 18, 6), 255);
+        assert_eq!(alpha(identifying, 18, 6), 255);
+        assert_eq!(alpha(identifying, 18, 29), 89);
+        assert_eq!(alpha(paused, 18, 6), 89);
         for (i, a) in icons.iter().enumerate() {
             for b in &icons[i + 1..] {
                 assert_ne!(a, b);

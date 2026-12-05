@@ -1,4 +1,4 @@
-//! User settings, as JSON in `%APPDATA%\Tune\settings.json` (DESIGN.md §3.6).
+//! User settings, as JSON in `settings.json` in the data folder (DESIGN.md §3.6).
 
 use std::path::Path;
 
@@ -28,7 +28,8 @@ pub enum Corner {
 #[serde(default)]
 pub struct Settings {
     pub mode: Mode,
-    /// Ticked in "Only these apps". Lowercase executable names.
+    /// Ticked in "Only these apps". Lowercase app ids: executable names on Windows, bundle
+    /// ids on macOS.
     pub only: Vec<String>,
     /// Ticked in "All apps except".
     pub except: Vec<String>,

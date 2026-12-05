@@ -11,6 +11,7 @@
   },
   "app": {
     "windows": [],
+    "macOSPrivateApi": true,
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost; media-src https://audio-ssl.itunes.apple.com; connect-src ipc: http://ipc.localhost",
       "assetProtocol": { "enable": true, "scope": [] }

@@ -1,10 +1,10 @@
 # Tune
 
-A small Windows app that listens to the sound from the apps you choose and shows the song name in the corner of your screen when it recognises one, over films, series and YouTube. No account, no API key, no cost.
+A small app for Windows and macOS that listens to the sound from the apps you choose and shows the song name in the corner of your screen when it recognises one, over films, series and YouTube. No account, no API key, no cost.
 
 ![The History tab](docs/screenshots/history.png)
 
-## Install
+## Install on Windows
 
 1. Download the newest `Tune_…_x64-setup.exe` from the [Releases page](https://github.com/nipsey-cosmo/tune-song-overlay/releases).
 2. Run it. Windows shows "Windows protected your PC", because the installer has no code signature (a certificate costs money, and Tune is free). Click **More info**, then **Run anyway**.
@@ -14,9 +14,20 @@ Tune needs Windows 10 version 2004 or later, or Windows 11. The installer is for
 
 ![The first start](docs/screenshots/first-run.png)
 
+## Install on macOS
+
+Tune needs macOS 14.2 or later. It was tested on Apple Silicon.
+
+1. Download the newest `Tune_….dmg` from the [Releases page](https://github.com/nipsey-cosmo/tune-song-overlay/releases) and open it. Drag Tune to Applications.
+2. The first time, macOS says it can't check Tune, because the app has no Apple signature (an Apple developer account costs money, and Tune is free). Right-click Tune in Applications, choose **Open**, then **Open** again. Or try to open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+3. Start Tune. The first start shows the same two steps as on Windows. Tune captures nothing before you click **Start listening**.
+4. The first time Tune listens, macOS asks to let Tune record the sound of other apps ("System Audio Recording"). Click **Allow**. You do this once. If you said no, turn Tune on under **System Settings → Privacy & Security → Screen & System Audio Recording**, then start Tune again.
+
+Tune never asks for the microphone, and never for Screen Recording. It has no Dock icon: it lives in the menu bar and in one corner of the screen.
+
 ## Use
 
-Tune lives in the tray and in one corner of the screen.
+Tune lives in the tray (the menu bar on a Mac) and in one corner of the screen.
 
 | In the corner | Meaning |
 |---|---|
@@ -26,7 +37,7 @@ Tune lives in the tray and in one corner of the screen.
 | Card with title and artist | A song. Click the card to heart it |
 | Nothing | Tune is paused, or it does not run. No ring: no capture |
 
-The tray icon shows the same states. Its menu has Pause, Identify now, History, Favourites, Settings and Quit.
+The tray icon shows the same states. On a Mac the menu bar icon is black and white, and the states differ by shape: a ring, a ring with a dot, a faint ring with an arc, and a faint ring. Its menu has Pause, Identify now, History, Favourites, Settings and Quit.
 
 | Hotkey | Does |
 |---|---|
@@ -34,12 +45,14 @@ The tray icon shows the same states. Its menu has Pause, Identify now, History, 
 | `Ctrl+Alt+H` | Heart the last song |
 | `Ctrl+Alt+M` | Pause or resume |
 
+On a Mac keyboard, Alt is the Option key.
+
 You can change the hotkeys on the Settings tab. The app window also has:
 
 - **History:** each song found, one row for each song, with search and sort. A round button plays Apple's free clip of the song, so you can check the match.
 - **Favourites:** the songs with a heart.
 - **Apps:** what Tune listens to. "Only these apps" (the default) or "All apps except".
-- **Settings:** card time, corner, sensitivity, hotkeys, "Start with Windows", and an export of all songs to a CSV file.
+- **Settings:** card time, corner, sensitivity, hotkeys, "Start with Windows" ("Start at login" on a Mac), and an export of all songs to a CSV file (shown in Finder on a Mac).
 
 ## Privacy
 
@@ -50,7 +63,7 @@ You can change the hotkeys on the Settings tab. The app window also has:
 - **Memory only.** The audio is in a 12-second buffer in memory. Tune never writes it to disk.
 - **Always visible.** The ring is on the screen whenever Tune captures.
 
-Other requests: the cover of a found song, and Apple's clip when you click its button. Song details are in `%APPDATA%\Tune` on your PC and nowhere else.
+Other requests: the cover of a found song, and Apple's clip when you click its button. Song details are in `%APPDATA%\Tune` on your PC (`~/Library/Application Support/Tune` on a Mac) and nowhere else.
 
 ## Limits
 
@@ -60,11 +73,15 @@ Other requests: the cover of a found song, and Apple's clip when you click its b
 
 ## Uninstall
 
-Use **Settings → Apps → Installed apps** in Windows. Your song history stays in `%APPDATA%\Tune`; delete that folder if you do not want it.
+On Windows, use **Settings → Apps → Installed apps**. Your song history stays in `%APPDATA%\Tune`; delete that folder if you do not want it.
+
+On a Mac, turn off "Start at login" first, quit Tune from the menu bar, and drag Tune from Applications to the Bin. Your song history stays in `~/Library/Application Support/Tune`; delete that folder if you do not want it.
 
 ## Develop
 
-Needs Windows 10 (2004 or later) or 11, Rust (MSVC toolchain), Node LTS and the Visual Studio C++ Build Tools.
+Windows: needs Windows 10 (2004 or later) or 11, Rust (MSVC toolchain), Node LTS and the Visual Studio C++ Build Tools.
+
+macOS: needs macOS 14.2 or later, the Xcode Command Line Tools (`xcode-select --install`), Rust (`rustup`, default toolchain) and Node LTS.
 
 ```bash
 npm install
@@ -72,6 +89,8 @@ npm run tauri dev          # run the app
 npm run tauri build        # make the installer in src-tauri/target/release/bundle/nsis
 cd src-tauri && cargo test
 ```
+
+On a Mac, `npm run tauri build` makes `Tune.app` and the `.dmg` in `src-tauri/target/release/bundle/macos` and `…/dmg`. Under `npm run tauri dev`, the permission prompt names your terminal, so allow the terminal under **System Settings → Privacy & Security → Screen & System Audio Recording**.
 
 [`docs/DESIGN.md`](docs/DESIGN.md) is the spec, and [`CLAUDE.md`](CLAUDE.md) has the rules for changes.
 
