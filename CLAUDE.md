@@ -80,3 +80,5 @@ cd src-tauri && TUNE_TEST_PCM=/path/to/song.pcm cargo test shazam -- --ignored -
 cd src-tauri && TUNE_TEST_PCM=/path/to/song.pcm cargo test classify -- --ignored --nocapture
 cd src-tauri && cargo clippy -- -D warnings
 ```
+
+Releases: push a `v…` tag that matches the version in `src-tauri/tauri.conf.json`. `.github/workflows/release.yml` builds the Windows installer and the macOS `.dmg` and attaches them to the GitHub release. Run it by hand with a tag to build that tag again (`gh workflow run release.yml -f tag=v0.1.0`).
