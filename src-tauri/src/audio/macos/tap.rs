@@ -32,8 +32,7 @@ use objc2_core_audio::{
     kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
     kAudioDevicePropertyNominalSampleRate, kAudioSubTapUIDKey, AudioDeviceCreateIOProcID,
     AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop,
-    AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
-    AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap, AudioObjectID,
+    AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice, AudioObjectID,
     CATapDescription, CATapMuteBehavior,
 };
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
@@ -45,6 +44,41 @@ use ringbuf::{HeapCons, HeapProd, HeapRb};
 use super::ca::{self, check};
 use super::resample::Resampler;
 use crate::audio::SAMPLE_RATE;
+
+type CreateTap = unsafe extern "C-unwind" fn(*const CATapDescription, *mut AudioObjectID) -> i32;
+type DestroyTap = unsafe extern "C-unwind" fn(AudioObjectID) -> i32;
+
+/// The two process-tap functions, which arrived in macOS 14.2.
+struct TapFns {
+    create: CreateTap,
+    destroy: DestroyTap,
+}
+
+/// Looks the tap functions up when Tune first needs them, instead of linking them. A
+/// linked symbol that the system lacks stops the app in the loader on macOS 14.1 and
+/// older, before `unsupported()` can say why. `None` on such a Mac.
+fn tap_fns() -> Option<&'static TapFns> {
+    static FNS: std::sync::OnceLock<Option<TapFns>> = std::sync::OnceLock::new();
+    FNS.get_or_init(|| {
+        // SAFETY: dlsym on the CoreAudio framework, which Tune links, so its symbols are
+        // in the default search. The signatures are those of AudioHardware.h.
+        unsafe {
+            let create = libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"AudioHardwareCreateProcessTap".as_ptr(),
+            );
+            let destroy = libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"AudioHardwareDestroyProcessTap".as_ptr(),
+            );
+            (!create.is_null() && !destroy.is_null()).then(|| TapFns {
+                create: std::mem::transmute::<*mut c_void, CreateTap>(create),
+                destroy: std::mem::transmute::<*mut c_void, DestroyTap>(destroy),
+            })
+        }
+    })
+    .as_ref()
+}
 
 /// Queue between the IOProc and the mixer: 2 s, drained every 50 ms.
 const QUEUE: usize = SAMPLE_RATE as usize * 2;
@@ -165,9 +199,15 @@ impl Tap {
             desc.setMuteBehavior(CATapMuteBehavior::Unmuted);
             desc
         };
+        let Some(fns) = tap_fns() else {
+            return Err(ca::Error {
+                what: "AudioHardwareCreateProcessTap (macOS 14.2) lookup",
+                status: -1,
+            });
+        };
         let mut id: AudioObjectID = 0;
         // SAFETY: `desc` is a valid tap description, and `id` receives the new tap.
-        let status = unsafe { AudioHardwareCreateProcessTap(Some(&desc), &mut id) };
+        let status = unsafe { (fns.create)(&*desc, &mut id) };
         check("AudioHardwareCreateProcessTap", status)?;
         self.tap = id;
         Ok(uuid.UUIDString())
@@ -231,10 +271,11 @@ impl Drop for Tap {
                     AudioHardwareDestroyAggregateDevice(self.device),
                 ));
             }
-            if self.tap != 0 {
+            // A tap exists only if `tap_fns` found the functions.
+            if let (true, Some(fns)) = (self.tap != 0, tap_fns()) {
                 results.push(check(
                     "AudioHardwareDestroyProcessTap",
-                    AudioHardwareDestroyProcessTap(self.tap),
+                    (fns.destroy)(self.tap),
                 ));
             }
             if !self.state.is_null() {
