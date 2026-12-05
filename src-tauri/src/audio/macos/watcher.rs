@@ -69,7 +69,7 @@ fn rescan(apps: &Selection, live: &mut Vec<Live>, said: &mut HashSet<String>) {
     };
     let own = std::process::id() as i32;
     let table = processes::load(procs.iter().map(|p| p.pid).chain([own]));
-    let wanted = processes::targets(processes::group(&table, &procs, own), apps);
+    let wanted = processes::targets(&table, processes::group(&table, &procs, own), apps);
     let now = Instant::now();
 
     live.retain_mut(|l| {
